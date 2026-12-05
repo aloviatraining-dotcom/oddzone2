@@ -9209,14 +9209,28 @@
 
         // ── FACEBOOK-STYLE SOCIAL ARENA FEED (FYP) ───────────────────────────
         const LEGACY_DEMO_FEED_POST_IDS = new Set(['post-1', 'post-2', 'post-3', 'post-4']);
+        const REMOVED_GAME_IDS = new Set(['star-shooter-3d', 'neon-serpent']);
+        const REMOVED_GAME_TITLES = new Set(['star shooter 3d', 'neon serpent']);
         const FEED_LIKES_RESET_KEY = 'oddzone-feed-likes-reset-v1';
         window.getLegacyDemoFeedPostIds = () => Array.from(LEGACY_DEMO_FEED_POST_IDS);
+
+        function isRemovedGameDuelPost(post) {
+            if (post?.type !== 'duel') return false;
+            const gameId = String(post.gameId || post.game_id || '').toLowerCase();
+            const gameTitle = String(post.gameTitle || post.game_title || '').trim().toLowerCase();
+            const content = String(post.content || '');
+            return REMOVED_GAME_IDS.has(gameId)
+                || REMOVED_GAME_TITLES.has(gameTitle)
+                || /open 1v1 challenge on (star shooter 3d|neon serpent)\b/i.test(content);
+        }
 
         function getSocialFeedPosts() {
             try {
                 const stored = JSON.parse(localStorage.getItem('oddzone-social-feed') || 'null');
                 if (!Array.isArray(stored)) return [];
-                const posts = stored.filter(post => post && !LEGACY_DEMO_FEED_POST_IDS.has(post.id));
+                const posts = stored.filter(post => post
+                    && !LEGACY_DEMO_FEED_POST_IDS.has(post.id)
+                    && !isRemovedGameDuelPost(post));
                 const resetCachedLikes = localStorage.getItem(FEED_LIKES_RESET_KEY) !== '1';
                 if (resetCachedLikes) {
                     posts.forEach(post => {
@@ -9424,7 +9438,8 @@
             const container = document.getElementById('home-feed-list');
             if (!container) return;
             const posts = getSocialFeedPosts().filter(post =>
-                post.isPublic !== false || post.userId === activeUser.id
+                (post.isPublic !== false || post.userId === activeUser.id)
+                && !isRemovedGameDuelPost(post)
             );
             const now = Date.now();
 

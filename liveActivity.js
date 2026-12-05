@@ -81,6 +81,12 @@ function normalizeRemotePost(row) {
         ? window.getLegacyDemoFeedPostIds()
         : [];
     if (demoIds.includes(row.id)) return null;
+    if (row.type === 'duel'
+        && (['star-shooter-3d', 'neon-serpent'].includes(String(row.game_id || '').toLowerCase())
+            || ['star shooter 3d', 'neon serpent'].includes(String(row.game_title || '').trim().toLowerCase())
+            || /open 1v1 challenge on (star shooter 3d|neon serpent)\b/i.test(String(row.content || '')))) {
+        return null;
+    }
     const challengeId = row.challenge_id
         || (row.type === 'duel' && String(row.id).startsWith('duel-') ? String(row.id).slice(5) : null);
     return {
