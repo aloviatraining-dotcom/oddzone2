@@ -4149,7 +4149,7 @@
                 .or(`player_a_challenge_id.eq.${challengeId},player_b_challenge_id.eq.${challengeId}`)
                 .order('created_at', { ascending: false })
                 .limit(1)
-                .withOptions({ cache: 'no-store' });
+                .setHeader('Cache-Control', 'no-cache');
             if (error) throw error;
             return (data && data[0]) || null;
         }
@@ -4162,7 +4162,7 @@
                 .select('*')
                 .eq('challenge_id', String(matchId))
                 .maybeSingle()
-                .withOptions({ cache: 'no-store' });
+                .setHeader('Cache-Control', 'no-cache');
             if (error) throw error;
             return data || null;
         }
@@ -4190,6 +4190,7 @@
             const client = getSupabaseAuthClient();
             if (!client || !activeUser?.id) throw new Error('Sign in to check your 8-Ball match.');
             const row = await fetchPoolMatchFresh(client, id);
+            closeAllChallenges();
             if (!row) {
                 showPoolLobbyStatus(
                     'Pool match unavailable',
@@ -4842,9 +4843,22 @@
         function openAllChallenges() {
             const modal = document.getElementById('all-challenges-modal');
             if (!modal) return;
+            setActiveChallengeStatus('');
             modal.classList.remove('hidden');
             modal.classList.add('flex');
             renderActiveChallenges('all-active-challenges', true);
+        }
+
+        function setActiveChallengeStatus(message) {
+            const status = document.getElementById('all-challenges-status');
+            if (!status) return;
+            status.textContent = message;
+            status.classList.toggle('hidden', !message);
+        }
+
+        function showActiveChallengeError(message) {
+            openAllChallenges();
+            setActiveChallengeStatus(message);
         }
 
         function closeAllChallenges() {
@@ -5014,11 +5028,10 @@
             const now = Date.now();
             if (now - lastChallengeOpenAt < 700) return true;
             lastChallengeOpenAt = now;
-            // Close the list FIRST and synchronously -- before any network read
-            // can start. Everything below is async, and the old order left the
-            // list on screen (above the arena, at z-[60]) until the user found
-            // the X.
-            closeAllChallenges();
+            setActiveChallengeStatus('Opening challenge…');
+            // Keep the list available while the fresh challenge row loads.
+            // Closing it only after a successful read ensures errors are visible
+            // and do not look like a tap that did nothing.
             closeGameOptions();
             if (row.getAttribute('data-pool-row') === '1') {
                 // A pool row is a live table: resolve it against a fresh turn
@@ -5029,7 +5042,7 @@
                 poolStatusChallengeId = String(id);
                 void checkPoolStatusNow(id).catch(error => {
                     console.error('Could not open the 8-Ball challenge:', error);
-                    setStakeErr(error?.message || 'Could not open this 8-Ball challenge.');
+                    showActiveChallengeError(error?.message || 'Could not open this 8-Ball challenge.');
                 });
                 return true;
             }
@@ -5052,7 +5065,7 @@
                     .eq('id', String(challengeId))
                     .eq('user_id', activeUser.id)
                     .maybeSingle()
-                    .withOptions({ cache: 'no-store' });
+                    .setHeader('Cache-Control', 'no-cache');
                 if (error) throw error;
                 if (!data) throw new Error('This challenge is no longer available.');
                 // The row started this: whatever it opens must not be buried
@@ -5067,7 +5080,7 @@
                 await showMatchResultFromStr(btoa(encodeURIComponent(JSON.stringify(data))));
             } catch (error) {
                 console.error('Could not open the challenge:', error);
-                setStakeErr(error?.message || 'Could not open this challenge.');
+                showActiveChallengeError(error?.message || 'Could not open this challenge.');
             }
         }
 
@@ -7832,7 +7845,7 @@
                     .or(`player_a_id.eq.${activeUser.id},player_b_id.eq.${activeUser.id}`)
                     .order('updated_at', { ascending: false })
                     .limit(10)
-                    .withOptions({ cache: 'no-store' });
+                    .setHeader('Cache-Control', 'no-cache');
                 if (error) throw error;
                 const mine = (data || []).find(row => {
                     const seat = poolRowSeatForMe(row);
