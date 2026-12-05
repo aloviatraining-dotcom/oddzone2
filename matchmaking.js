@@ -49,10 +49,18 @@ export const loadPendingBets = async (notice = '') => {
     if (!notice) {
       container.innerHTML = `<p class="rounded-xl border border-white/10 bg-cardBg px-4 py-3 text-xs text-slate-400">Loading live open challenges…</p>`;
     }
+    const supportedGameIds = (window.GAME_CATALOG || [])
+      .filter(game => game.supportsStake !== false)
+      .map(game => game.id);
+    if (!supportedGameIds.length) {
+      container.innerHTML = `<p class="rounded-xl border border-white/10 bg-cardBg px-4 py-3 text-xs text-slate-400">No games are currently available for new challenges.</p>`;
+      return;
+    }
     const { data, error } = await client
       .from("stake_challenges")
       .select("id, game_id, stake, payout, status, created_at, user_id")
       .eq("status", "queued")
+      .in("game_id", supportedGameIds)
       .is("opponent_id", null)
       .is("settled_at", null)
       .is("refund_amount", null)

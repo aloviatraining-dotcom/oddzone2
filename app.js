@@ -140,12 +140,10 @@
             // featured card on the home screen and the first Popular tile.
             // It is the only module with a live duel + async stake mode.
             { id: '8ball', title: '8-Ball Pool', category: 'Pool arcade', group: 'arcade', icon: 'fa-circle-notch', tone: 'text-emerald-200', art: 'bg-emerald-950', preview: 'games/previews/8-ball-pool.svg', path: 'games/standalone/8-ball-pool.html' },
-            { id: 'star-shooter-3d', title: 'Star Shooter 3D', category: '3D space combat', group: '3d', icon: 'fa-jet-fighter-up', tone: 'text-cyan-200', art: 'bg-[#050614]', preview: 'games/previews/star-shooter-3d.svg', path: 'games/star-shooter-3d/index.html' },
             { id: 'pipe-hopper', title: 'Pipe Hopper', category: 'Tap arcade', group: 'arcade', icon: 'fa-feather-pointed', tone: 'text-emerald-300', art: 'bg-teal-950', preview: 'games/previews/pipe-hopper.svg', path: 'games/standalone/pipe-hopper.html' },
             { id: 'breakout', title: 'Breakout', category: 'Brick breaker', group: 'arcade', icon: 'fa-table-cells', tone: 'text-orange-300', art: 'bg-orange-950', preview: 'games/previews/breakout.svg', path: 'games/standalone/breakout.html' },
             { id: 'cave-runner', title: 'Cave Runner 3D', category: 'Three.js runner', group: '3d', icon: 'fa-person-running', tone: 'text-orange-200', art: 'bg-stone-900', preview: 'games/previews/cave-runner.svg', path: 'games/cave-runner/dist/index.html' },
             { id: 'memory-match', title: 'Memory Match', category: 'Card memory', group: 'puzzle', icon: 'fa-clone', tone: 'text-pink-300', art: 'bg-rose-950', preview: 'games/previews/memory-match.svg', path: 'games/standalone/memory-match.html' },
-            { id: 'neon-serpent', title: 'Neon Serpent', category: 'Snake arcade', group: 'arcade', icon: 'fa-staff-snake', tone: 'text-lime-300', art: 'bg-green-950', preview: 'games/previews/neon-serpent.svg', path: 'games/neon-serpent/oddzone.html' },
             { id: 'hextris', title: 'Hextris', category: 'Puzzle hex', group: 'puzzle', icon: 'fa-cubes', tone: 'text-fuchsia-300', art: 'bg-purple-950', preview: 'games/previews/hextris.svg', path: 'games/hextris/index.html' },
             { id: 'piano-tiles', title: 'Piano Tiles', category: 'Music rhythm', group: 'arcade', icon: 'fa-music', tone: 'text-white', art: 'bg-neutral-900', preview: 'games/previews/piano-tiles.svg', path: 'games/standalone/piano-tiles.html' },
             { id: 'rail-runner-3d', title: 'Rail Runner 3D', category: '3D endless runner', group: '3d', icon: 'fa-person-running', tone: 'text-amber-200', art: 'bg-[#1b1f3a]', preview: 'games/previews/rail-runner-3d.svg', path: 'games/standalone/rail-runner-3d.html' },
@@ -220,12 +218,10 @@
         }
 
         const GAME_PLAYER_BASES = {
-            'star-shooter-3d': 2140,
             'pipe-hopper': 1890,
             'breakout': 1420,
             'cave-runner': 1670,
             'memory-match': 980,
-            'neon-serpent': 2890,
             'hextris': 2780,
             'piano-tiles': 2310,
             'rail-runner-3d': 1820,
@@ -1030,6 +1026,11 @@
 
         function getSupabaseAuthClient() {
             if (supabaseAuthClient) return supabaseAuthClient;
+            const sharedClient = window.supabaseClientInstance;
+            if (sharedClient?.auth?.getSession && sharedClient?.from) {
+                supabaseAuthClient = sharedClient;
+                return supabaseAuthClient;
+            }
             const config = window.ODDZONE_CONFIG?.supabase || window.ODDZONE_SUPABASE_CONFIG || {};
             if (!window.supabase?.createClient || !config.url || !config.anonKey) return null;
             supabaseAuthClient = window.supabase.createClient(config.url, config.anonKey, {
@@ -5522,9 +5523,7 @@
             games: 'games',
             standalone: 'standalone',
             previews: 'previews',
-            'star-shooter-3d': 'star-shooter-3d',
             hextris: 'hextris',
-            'neon-serpent': 'neon-serpent',
             'cave-runner': 'cave-runner',
             dist: 'dist',
             block_blast: 'block_blast'
@@ -8502,7 +8501,7 @@
 
         // ── CUSTOM 1v1 FRIEND CHALLENGE ──────────────────────────────────────
         let customChallengeSelectedStake = 1000;
-        let customChallengeGameId = 'star-shooter-3d';
+        let customChallengeGameId = '8ball';
         let customChallengeServerChallenge = null;
         let customChallengeInProgress = false;
 
