@@ -6218,14 +6218,28 @@
             } catch (e) { return null; }
         }
 
-        // The module's run has begun (its first shot): release the arena clock.
+        // Start or mirror the clock owned by the active 8-Ball mode.
         function releasePoolRunClock() {
             // Only an 8-Ball match has a held pool clock. Returning false for
             // every other game is what let a non-pool run stay "held" forever:
             // the run clock never started and the match was never finalised.
             if (!activeTimedMatch || activeTimedMatch.gameId !== '8ball') return false;
-            if (!activeTimedMatch.held) return false;
             const info = readPoolRunInfo();
+            if (info?.turnBased) {
+                pendingLaunchInfo = null;
+                activeTimedMatch.poolTurnBased = true;
+                activeTimedMatch.held = false;
+                activeTimedMatch.deadline = null;
+                preRunScoreIgnored = true;
+                document.getElementById('match-timer').classList.remove('held');
+                const badge = document.getElementById('arena-mode-badge');
+                if (badge) badge.innerText = '8-Ball Pool · per-shot clock';
+                clearInterval(matchTimerInterval);
+                updateMatchTimer();
+                matchTimerInterval = setInterval(updateMatchTimer, 100);
+                return true;
+            }
+            if (!activeTimedMatch.held) return false;
             if (info && info.timed === false) {
                 // An untimed friendly rack: show it, but never count down.
                 activeTimedMatch.held = true;
@@ -6297,6 +6311,19 @@
 
         function updateMatchTimer() {
             if (!activeTimedMatch || activeTimedMatch.ending) return;
+            let poolInfo = null;
+            if (activeTimedMatch.gameId === '8ball') {
+                poolInfo = readPoolRunInfo();
+                if (poolInfo?.turnBased) activeTimedMatch.poolTurnBased = true;
+                if (activeTimedMatch.poolTurnBased) {
+                    if (Number.isFinite(Number(poolInfo?.shotRemaining))) {
+                        const secs = Math.max(0, Math.ceil(Number(poolInfo.shotRemaining)));
+                        document.getElementById('match-timer').innerText =
+                            `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
+                    }
+                    return;
+                }
+            }
             if (activeTimedMatch.held) return; // created, but waiting for the opponent
             if (isGamePaused) return; // hold timer during pause
 
@@ -7056,6 +7083,8 @@
                 preRunScoreIgnored = true;
                 // 8-Ball: the player took their first shot, so the one minute
                 // starts now. Sent by the module in addition to first-shot.
+                if (activeTimedMatch && activeTimedMatch.gameId === '8ball') releasePoolRunClock();
+            } else if (event.data.type === 'oddzone:pool-shot-clock') {
                 if (activeTimedMatch && activeTimedMatch.gameId === '8ball') releasePoolRunClock();
             } else if (event.data.type === 'oddzone:first-shot') {
                 // The module is playing a real rack now: bank its counter.

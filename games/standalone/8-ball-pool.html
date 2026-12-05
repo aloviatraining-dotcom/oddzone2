@@ -740,6 +740,9 @@ function armShotTimer(reset=true){
       void expireShotTimer();
     }
   },100);
+  if(TURN_BASED){
+    try{window.parent.postMessage({type:'oddzone:pool-shot-clock'},'*');}catch(e){}
+  }
 }
 
 /* The cue was used (or the turn ended): pause the shot clock and hide the
@@ -856,6 +859,8 @@ function stopTurnDeadlineWatch(){
 /* Starts the strict 1-minute clock. Called from shoot(), on the player's very
  * FIRST shot only -- never on load, never while waiting for a rival. */
 function startTurnTimer(){
+  // Turn-based duels use the stick clock plus the server-side turn deadline.
+  if(TURN_BASED)return;
   stopTurnTimer();
   asyncTurnTimerActive=true;
   asyncTurnTimer=TURN_SECONDS;
@@ -999,9 +1004,11 @@ function shoot(power,remote,rspin){
   // NOT on load, NOT before the table is theirs, ONLY on first action.
   if(!remote&&!firstShotFired&&isTimedRun()){
     firstShotFired=true;
-    startTurnTimer();
-    // The arena's clock starts on the same beat, never before.
-    try{window.parent.postMessage({type:'oddzone:run-started'},'*');}catch(e){}
+    if(!TURN_BASED){
+      startTurnTimer();
+      // The arena's clock starts on the same beat, never before.
+      try{window.parent.postMessage({type:'oddzone:run-started'},'*');}catch(e){}
+    }
   }
   shots++;shotPocketed=[];moveTime=0;settleTimer=0;firstHit=null;shotRailHit=false;
   strike={t:0,dur:.09,from:power*MAX_VIS_PULL,power,angle:aimAngle,spin:remote?(rspin||{x:0,y:0}):{x:spin.x,y:spin.y}};
@@ -2474,8 +2481,10 @@ window.__oddzonePoolOwnsResult=()=>TURN_BASED||SOLO_BACKED||mode==='online';
  * instead of starting a countdown the moment the iframe opens. */
 window.__oddzoneRunInfo=()=>({
   timed:isTimedRun(),
-  started:!!firstShotFired,
+  started:TURN_BASED?!!shotTimerInterval:!!firstShotFired,
   seconds:TURN_SECONDS,
+  turnBased:TURN_BASED,
+  shotRemaining:TURN_BASED?shotSecondsLeft:null,
   // Read the shared value the countdown publishes, so the arena and the table
   // HUD can never disagree.
   remaining:asyncTurnTimerActive
