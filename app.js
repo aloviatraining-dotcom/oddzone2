@@ -4063,6 +4063,7 @@
         }
 
         function showPoolLobbyStatus(title, sub, challengeId = null) {
+            document.getElementById('game-arena-modal')?.classList.add('hidden');
             poolStatusChallengeId = challengeId ? String(challengeId) : null;
             document.getElementById('matchmaking-modal')?.classList.remove('hidden');
             showSearchBar(false);
@@ -4182,6 +4183,96 @@
                 || (row?.pending_winner_seat != null && !!row?.player_b_id);
         }
 
+        function poolRowIsActive(row) {
+            return String(row?.status || '').toLowerCase() === 'active';
+        }
+
+        async function isPendingPoolChallenge(client, challengeId) {
+            if (!client || !challengeId || !activeUser?.id) return false;
+            const { data, error } = await client
+                .from('stake_challenges')
+                .select('id, status, settled_at, refund_amount')
+                .eq('id', String(challengeId))
+                .eq('user_id', activeUser.id)
+                .maybeSingle()
+                .setHeader('Cache-Control', 'no-cache');
+            if (error) throw error;
+            return Boolean(data
+                && ['playing', 'queued'].includes(String(data.status || '').toLowerCase())
+                && !data.settled_at
+                && data.refund_amount == null);
+        }
+
+        async function keepCurrentPoolTurnNotifications(rows) {
+            const notifications = Array.isArray(rows) ? rows : [];
+            const turnRows = notifications.filter(isPoolTurnNotification);
+            if (!turnRows.length) return notifications;
+
+            const challengeIds = [...new Set(turnRows.map(row => String(row.challenge_id || '')).filter(Boolean))];
+            if (!challengeIds.length) return notifications.filter(row => !isPoolTurnNotification(row));
+
+            const client = getSupabaseAuthClient();
+            if (!client) return notifications.filter(row => !isPoolTurnNotification(row));
+            const [seatARows, seatBRows] = await Promise.all([
+                client.from('pool_matches')
+                    .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,turn_number,status,pending_winner_seat')
+                    .in('player_a_challenge_id', challengeIds)
+                    .setHeader('Cache-Control', 'no-cache'),
+                client.from('pool_matches')
+                    .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,turn_number,status,pending_winner_seat')
+                    .in('player_b_challenge_id', challengeIds)
+                    .setHeader('Cache-Control', 'no-cache')
+            ]);
+            if (seatARows.error) throw seatARows.error;
+            if (seatBRows.error) throw seatBRows.error;
+
+            const matchesByChallenge = new Map();
+            [...(seatARows.data || []), ...(seatBRows.data || [])].forEach(match => {
+                if (match.player_a_challenge_id) matchesByChallenge.set(String(match.player_a_challenge_id), match);
+                if (match.player_b_challenge_id) matchesByChallenge.set(String(match.player_b_challenge_id), match);
+            });
+
+            const validMatches = turnRows.map(notification => {
+                const challengeId = String(notification.challenge_id || '');
+                const match = matchesByChallenge.get(challengeId);
+                if (!match || !match.player_b_id || poolRowIsFinished(match) || !poolRowIsActive(match)) return null;
+                const seat = poolRowSeatForMe(match);
+                const ownChallengeId = seat === 0
+                    ? match.player_a_challenge_id
+                    : seat === 1 ? match.player_b_challenge_id : null;
+                if (String(ownChallengeId || '') !== challengeId || Number(match.current_turn) !== seat) return null;
+                return {
+                    challengeId,
+                    notification: {
+                        ...notification,
+                        match_id: String(match.challenge_id),
+                        turn_number: match.turn_number ?? match.turn
+                    }
+                };
+            }).filter(Boolean);
+            const candidateIds = [...new Set(validMatches.map(item => item.challengeId))];
+            const { data: challenges, error: challengeError } = candidateIds.length
+                ? await client.from('stake_challenges')
+                    .select('id, status, settled_at, refund_amount')
+                    .eq('user_id', activeUser.id)
+                    .in('id', candidateIds)
+                    .setHeader('Cache-Control', 'no-cache')
+                : { data: [], error: null };
+            if (challengeError) throw challengeError;
+            const pendingChallengeIds = new Set((challenges || [])
+                .filter(challenge => ['playing', 'queued'].includes(String(challenge.status || '').toLowerCase())
+                    && !challenge.settled_at && challenge.refund_amount == null)
+                .map(challenge => String(challenge.id)));
+            const currentTurnByChallenge = new Map(validMatches
+                .filter(item => pendingChallengeIds.has(item.challengeId))
+                .map(item => [item.challengeId, item.notification]));
+            return notifications.flatMap(notification => {
+                if (!isPoolTurnNotification(notification)) return [notification];
+                const current = currentTurnByChallenge.get(String(notification.challenge_id || ''));
+                return current ? [current] : [];
+            });
+        }
+
         // The user's "Check Game Status" / "Your Turn" click, resolved against
         // a FRESH row. This is the single place that decides what the arena
         // does next, so the banner tap and the lobby button cannot disagree.
@@ -4249,7 +4340,6 @@
         async function launchPoolTurnFromRow(row, seat, myChallengeId) {
             const challengeId = String(myChallengeId || (seat === 1 ? row.player_b_challenge_id : row.player_a_challenge_id));
             const opponentId = seat === 0 ? row.player_b_id : row.player_a_id;
-            const profile = await fetchOpponentProfile(opponentId);
             activeStakeChallenge = {
                 id: challengeId,
                 sharedMatchId: String(row.challenge_id),
@@ -4257,7 +4347,7 @@
                 gameId: POOL_MATCH_GAME,
                 gameTitle: '8-Ball Pool',
                 status: 'matched',
-                opponentName: profile.name,
+                opponentName: 'Opponent',
                 opponentId: opponentId || null,
                 opponentScoreWaiting: seat === 1
             };
@@ -4271,6 +4361,11 @@
             hidePoolTurnToast();
             closeMatchmakingModal();
             launchGameModule('stake');
+            void fetchOpponentProfile(opponentId).then(profile => {
+                if (activeStakeChallenge?.id === challengeId) {
+                    activeStakeChallenge.opponentName = profile.name || 'Opponent';
+                }
+            }).catch(error => console.warn('Could not load the pool opponent name:', error));
         }
 
         async function openPoolMatchmaking(challengeId = null) {
@@ -5607,13 +5702,15 @@
             if (!url) return false;
             if (gameAvailabilityCache.has(url)) return gameAvailabilityCache.get(url);
             const check = (async () => {
+                const controller = new AbortController();
+                const timeout = setTimeout(() => controller.abort(), 3500);
                 try {
                     // HEAD first: GitHub Pages answers it for static files, and
                     // it avoids downloading a multi-megabyte bundle twice.
-                    let res = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+                    let res = await fetch(url, { method: 'HEAD', cache: 'no-store', signal: controller.signal });
                     if (res.status === 404 || res.status === 410) return false;
                     if (res.status === 405 || res.status === 501) {
-                        res = await fetch(url, { method: 'GET', cache: 'no-store' });
+                        res = await fetch(url, { method: 'GET', cache: 'no-store', signal: controller.signal });
                         if (res.status === 404 || res.status === 410) return false;
                     }
                     // Some static hosts and browser/proxy stacks refuse HEAD
@@ -5627,10 +5724,38 @@
                     // let the iframe try rather than blocking a working game.
                     console.warn('[OddZone] Game availability check failed for', url, e);
                     return true;
+                } finally {
+                    clearTimeout(timeout);
                 }
             })();
             gameAvailabilityCache.set(url, check);
             return check;
+        }
+
+        function showArenaLoading(game, message = 'Loading game…') {
+            const title = document.getElementById('arena-game-title');
+            const badge = document.getElementById('arena-mode-badge');
+            const text = document.getElementById('arena-loading-text');
+            if (title) title.textContent = game?.title || '8-Ball Pool';
+            if (badge) badge.textContent = message;
+            if (text) text.textContent = message;
+            document.getElementById('game-iframe')?.classList.add('hidden');
+            document.getElementById('oddzone-game-frame')?.classList.add('hidden');
+            document.getElementById('external-game-container')?.classList.remove('hidden');
+            const indicator = document.getElementById('arena-loading-indicator');
+            if (indicator) {
+                indicator.classList.remove('hidden');
+                indicator.classList.add('flex');
+            }
+            document.getElementById('game-arena-modal')?.classList.remove('hidden');
+        }
+
+        function hideArenaLoading() {
+            const indicator = document.getElementById('arena-loading-indicator');
+            if (indicator) {
+                indicator.classList.add('hidden');
+                indicator.classList.remove('flex');
+            }
         }
 
         function launchGameModule(mode) {
@@ -5669,6 +5794,7 @@
             clearInterval(matchTimerInterval);
             clearTimeout(matchFinishFallback);
             activeTimedMatch = null;
+            showArenaLoading(game, 'Loading game…');
             verifyGameFileThenLaunch(game, mode, launchToken);
         }
 
@@ -5733,6 +5859,7 @@
                     showGameLoadError(game, `The server returned its 404 page for ${game.path}.`);
                     return;
                 }
+                hideArenaLoading();
                 // Go STRAIGHT into play. The old flow forced the player to
                 // press "Tap to Start" on an overlay before the module would
                 // even begin -- and a module that could not accept the start
@@ -6673,6 +6800,7 @@
         }
 
         function showGameLoadError(game, detail) {
+            hideArenaLoading();
             const overlay = document.getElementById('arena-tap-to-start-overlay');
             if (overlay) overlay.classList.add('hidden');
             console.error(`[OddZone] Failed to load game file for "${game?.id}"`, detail || '');
@@ -7312,10 +7440,15 @@
             document.getElementById('notifications-modal')?.classList.add('hidden');
         }
 
-        async function openDuelFromNotification(challengeId) {
+        async function openDuelFromNotification(challengeId, isPoolTurn = false) {
             if (!activeUser?.id || activeUser.isGuest) {
                 const status = document.getElementById('notifications-sync-status');
                 if (status) status.textContent = 'Sign in to open this challenge.';
+                return;
+            }
+            if (isPoolTurn) {
+                closeNotificationsModal();
+                openPoolMatchById(challengeId);
                 return;
             }
             const client = getSupabaseAuthClient();
@@ -7817,13 +7950,14 @@
             selectedGameId = POOL_MATCH_GAME;
             selectedGameTitle = '8-Ball Pool';
             poolStatusChallengeId = id;
-            const badge = document.getElementById('arena-mode-badge');
-            if (badge) badge.textContent = 'Opening your 8-Ball table…';
+            showArenaLoading({ title: '8-Ball Pool' }, 'Checking your turn…');
             // The banner is a shortcut to the same fresh-status path the lobby
             // button uses, so a tap can never land on a stale turn.
             Promise.resolve(checkPoolStatusNow(id))
                 .catch(error => {
                     console.error('Could not open the pool turn from the banner:', error);
+                    hideArenaLoading();
+                    document.getElementById('game-arena-modal')?.classList.add('hidden');
                     setStakeErr(error?.message || 'Could not open your 8-Ball turn.');
                 })
                 .finally(() => { poolTurnOpenInFlight = false; poolTurnOpenStartedAt = 0; });
@@ -8076,10 +8210,26 @@
                 if (!row) return;
                 const seat = poolRowSeatForMe(row);
                 if (seat < 0 || !row.player_b_id) return;
-                if (poolRowIsFinished(row)) {
+                if (poolRowIsFinished(row) || !poolRowIsActive(row)) {
                     // The rack is decided (or the table was just handed off):
                     // nothing left to notify for THIS match, so stop polling. A
                     // later notification starts a fresh watch.
+                    stopPoolTurnWatch();
+                    return;
+                }
+                const myChallengeId = seat === 1 ? row.player_b_challenge_id : row.player_a_challenge_id;
+                if (!myChallengeId) {
+                    stopPoolTurnWatch();
+                    return;
+                }
+                let challengePending = false;
+                try {
+                    challengePending = await isPendingPoolChallenge(client, myChallengeId);
+                } catch (error) {
+                    console.warn('Could not validate the pool challenge before notifying:', error);
+                    return;
+                }
+                if (!challengePending) {
                     stopPoolTurnWatch();
                     return;
                 }
@@ -8103,8 +8253,6 @@
                     return;
                 }
                 poolTurnNotifiedSignature = signature;
-                const myChallengeId = seat === 1 ? row.player_b_challenge_id : row.player_a_challenge_id;
-                if (!myChallengeId) return;
                 showPoolTurnToast({
                     challenge_id: String(myChallengeId),
                     match_id: key,
@@ -8179,7 +8327,8 @@
                     // The notification row is stamped once per hand-off, so its
                     // id is this turn's key; the watcher/loader attach the
                     // pool_matches turn counter as a second line of defence.
-                    showPoolTurnToast({ ...row, turn_key: poolTurnKeyFor(row, row.challenge_id || row.source_challenge_id) });
+                    // The client re-reads the live pool row before showing any
+                    // turn alert; notifications can outlive their match.
                     void loadDuelNotifications().catch(error => console.error('Could not refresh pool-turn notifications:', error));
                     renderActiveChallenges();
                 })
@@ -8194,6 +8343,7 @@
         function isPoolTurnNotification(row) {
             const kind = String(row?.kind || '').toLowerCase();
             if (!kind) return false;
+            if (isPoolDeadlineNotification(row)) return false;
             return kind.includes('pool_turn') || kind.includes('pool-turn') || kind.includes('turn_ready');
         }
 
@@ -8216,7 +8366,7 @@
             if (!newest || String(newest.id) === String(lastSeenPoolTurnNotificationId)) return;
             lastSeenPoolTurnNotificationId = newest.id;
             if (newest.read_at) return;
-            const turnKey = poolTurnKeyFor(newest, newest.challenge_id || newest.source_challenge_id);
+            const turnKey = poolTurnKeyFor(newest, newest.match_id || newest.challenge_id);
             // A reload re-reads the same unread row: the persisted dismissed
             // set is what stops it from raising the banner a second time.
             if (isPoolTurnKeyDismissed(turnKey)) return;
@@ -8250,8 +8400,15 @@
                 .limit(50);
             if (error) throw error;
             maybeShowPoolDeadlineFromRows(data || []);
-            maybeShowPoolTurnFromRows(data || []);
-            remoteDuelNotifications = (data || []).map(notification => ({
+            let currentNotifications;
+            try {
+                currentNotifications = await keepCurrentPoolTurnNotifications(data || []);
+            } catch (validationError) {
+                console.warn('Could not validate pending pool-turn notifications:', validationError);
+                currentNotifications = (data || []).filter(notification => !isPoolTurnNotification(notification));
+            }
+            maybeShowPoolTurnFromRows(currentNotifications);
+            remoteDuelNotifications = currentNotifications.map(notification => ({
                 id: `server-${notification.id}`,
                 serverId: notification.id,
                 eventKey: `${notification.kind}:${notification.source_challenge_id}`,
@@ -8321,8 +8478,9 @@
                     : 'text-cyan-400 bg-cyan-400/20');
                 const icon = n.icon || (n.type === 'warning' ? 'fa-triangle-exclamation' : 'fa-bell');
                 const time = n.time || n.timeLabel || (n.timestamp ? new Date(n.timestamp).toLocaleString() : 'Recent');
+                const isPoolTurn = n.eventKey?.startsWith('pool_turn_ready:');
                 const challengeAction = /^[0-9a-f-]{36}$/i.test(n.challengeId || '')
-                    ? `<button type="button" onclick="openDuelFromNotification('${n.challengeId}')" class="mt-2 rounded-lg ${n.eventKey?.startsWith('pool_turn_ready:') ? 'bg-emerald-400/20 text-emerald-200' : 'bg-cyan-500/20 text-cyan-200'} px-3 py-1.5 text-[10px] font-bold">${n.eventKey?.startsWith('pool_turn_ready:') ? 'Your Turn! · Open 8-Ball' : 'Open challenge'}</button>`
+                    ? `<button type="button" onclick="openDuelFromNotification('${n.challengeId}', ${isPoolTurn})" class="mt-2 rounded-lg ${isPoolTurn ? 'bg-emerald-400/20 text-emerald-200' : 'bg-cyan-500/20 text-cyan-200'} px-3 py-1.5 text-[10px] font-bold">${isPoolTurn ? 'Your Turn! · Open 8-Ball' : 'Open challenge'}</button>`
                     : '';
                 return `
                 <div class="app-row p-3.5 flex items-start gap-3 rounded-2xl border ${n.read ? 'border-white/5 opacity-60' : 'border-white/10 bg-white/5'}">

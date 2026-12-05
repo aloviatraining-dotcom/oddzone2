@@ -1300,6 +1300,11 @@
             <div id="external-game-container" class="flex-1 bg-black relative">
                 <iframe id="game-iframe" src="" allow="autoplay; fullscreen; gamepad" class="w-full h-full border-0"></iframe>
                 <iframe id="oddzone-game-frame" src="" title="OddZone game module" allow="autoplay; fullscreen; gamepad" class="hidden w-full h-full border-0"></iframe>
+                <div id="arena-loading-indicator" class="absolute inset-0 z-40 hidden flex-col items-center justify-center gap-3 bg-darkBg/90 text-center" role="status" aria-live="polite">
+                    <i class="fa-solid fa-spinner fa-spin text-3xl text-emerald-300" aria-hidden="true"></i>
+                    <p id="arena-loading-text" class="px-6 text-sm font-bold text-white">Loading game…</p>
+                    <p class="text-xs text-slate-400">This should only take a moment.</p>
+                </div>
 
                 <!-- TAP TO START OVERLAY -->
                 <div id="arena-tap-to-start-overlay" class="absolute inset-0 bg-darkBg/95 backdrop-blur-md z-35 flex flex-col items-center justify-center p-6 text-center cursor-pointer select-none hidden" onclick="startArenaMatchNow()">
