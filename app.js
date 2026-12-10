@@ -1205,18 +1205,28 @@
             loadProfileFollowCounts();
             setAuthStatus('');
             if (activeUser.id && !activeUser.isGuest) {
-                // The dismissed-turn set belongs to ONE account: a different
-                // player must not inherit (or be silenced by) another's keys.
-                if (poolTurnDismissedOwner !== String(activeUser.id)) resetDismissedPoolTurnKeys(activeUser.id);
+                // Reminder snoozes belong to ONE account; never inherit another
+                // player's dismissals when accounts change on this device.
+                if (duelReminderSnoozeOwner !== String(activeUser.id)) {
+                    resetDuelReminderSnoozes(activeUser.id);
+                    stopPoolTurnWatch();
+                    const toast = document.getElementById('pool-turn-toast');
+                    if (toast && !toast.classList.contains('hidden')) {
+                        hidePoolTurnToast(toast, { remember: false });
+                    }
+                }
                 void loadPracticeAccountData();
                 void loadDuelNotifications().catch(error => {
                     console.warn('Could not load duel notifications:', error);
                 });
                 subscribePoolTurnNotifications();
+                startUnplayedDuelReminderPolling();
             }
         }
 
         function showAuthScreen() {
+            stopUnplayedDuelReminderPolling();
+            stopPoolTurnWatch();
             document.getElementById('settings-modal')?.classList.add('hidden');
             document.getElementById('kyc-modal')?.classList.add('hidden');
             if (poolTurnNotificationsChannel) {
@@ -4774,6 +4784,11 @@
             if (!row || !activeUser || !activeUser.id) return;
             const me = activeUser.id;
             const isMine = row.user_id === me;
+            if (isMine || row.opponent_id === me) {
+                void refreshUnplayedDuelReminder().catch(error => {
+                    console.warn('Could not refresh unplayed challenge reminders:', error);
+                });
+            }
             if (!isMine && row.opponent_id !== me) {
                 if (['queued', 'cancelled'].includes(row.status)
                     && typeof loadPendingBets === 'function') {
@@ -6884,8 +6899,8 @@
             closeSettingsModal();
             document.getElementById('kyc-modal')?.classList.add('hidden');
             localStorage.removeItem(STORAGE_KEYS.currentUser);
-            // Never carry one account's dismissed turns into the next sign-in.
-            resetDismissedPoolTurnKeys('');
+            // Never carry one account's reminder snoozes into the next sign-in.
+            resetDuelReminderSnoozes('');
             const client = getSupabaseAuthClient();
             if (client) {
                 try { await client.auth.signOut(); } catch (error) { /* stay on auth screen */ }
@@ -7050,12 +7065,12 @@
                 // a module that reports 0 at the start kept it disabled.
                 if (validScore <= lastReportedScore) {
                     // A module that restarted its own counter (new run, or a
-                    // retry after death) drops to a lower number: that is the
-                    // fresh run's 0, and the header must follow it down.
+                    // retry after death) drops to a lower number. Reset only
+                    // the module's counter baseline; keep the match's banked
+                    // high-water score so a restart cannot erase earned points.
                     if (validScore < lastReportedScore) {
                         lastReportedScore = validScore;
-                        bankedGameScore = validScore;
-                        activeGameScore = validScore;
+                        activeGameScore = bankedGameScore;
                         updateScoreboard(activeGameScore);
                     }
                     return;
@@ -7656,15 +7671,19 @@
             return 'translate3d(0, 0, 0)';
         }
 
-        // Every dismissal -- auto-hide, swipe-up or "Open" -- lands here, and
-        // every one of them records the turn key so this exact hand-off can
-        // never be raised again by a poll, a Realtime tick or a reload.
-        function hidePoolTurnToast(toast = document.getElementById('pool-turn-toast')) {
+        // Every dismissal -- auto-hide, swipe-up or "Open" -- temporarily
+        // snoozes the reminder. A still-pending challenge can return later.
+        function hidePoolTurnToast(toast = document.getElementById('pool-turn-toast'), options = {}) {
             if (!toast) return;
             // A swipe/tap dismissal must also kill the auto-hide, or it fires
             // again later on a banner that is already gone.
             cancelPoolTurnAutoHide(toast);
-            rememberDismissedPoolTurnKey(toast.dataset.turnKey);
+            if (options.remember !== false) {
+                const repeatDelay = toast.dataset.reminderKind === 'pool_turn'
+                    ? POOL_TURN_REPEAT_MS
+                    : DUEL_REMINDER_REPEAT_MS;
+                rememberDuelReminderSnooze(toast.dataset.turnKey, repeatDelay);
+            }
             swallowNextClick(toast);
             // The countdown belongs to a visible banner; stop ticking it. It is
             // restarted from the SERVER clock the next time this banner is
@@ -7750,53 +7769,67 @@
             }
         }
 
-        /* DISMISSED TURN KEYS -- the banner must never nag for the same turn.
+        /* SNOOZED REMINDER KEYS -- the banner may return while a challenge is
+         * still unplayed, but only after its repeat delay.
          *
          * Every path that shows the banner can be re-run by the 20 s poll, a
          * Realtime tick, a tab-visibility refresh or a page reload, and each
          * of them sees the SAME pool_matches row (same turn_number). A turn
-         * key is therefore "matchId:turnNumber" (falling back to the row's
-         * updated_at/turn_started_at when no counter is present). Once a key
-         * is shown, auto-hidden, swiped up or opened, it is remembered in
-         * memory AND sessionStorage, so that exact turn can never re-raise
-         * the banner -- only the rival's NEXT turn (turn_number + 1) does.
+         * key is therefore "matchId:turnNumber"; generic challenges use their
+         * own stable challenge id. Dismissal suppresses repeats temporarily,
+         * while live validation stops reminders once the player has played.
          */
-        const POOL_TURN_DISMISSED_STORAGE_KEY = 'oddzone.dismissedPoolTurnKeys.v1';
-        const POOL_TURN_DISMISSED_OWNER_KEY = 'oddzone.dismissedPoolTurnOwner.v1';
-        let dismissedPoolTurnKeys = new Set();
-        let poolTurnDismissedOwner = '';
+        const DUEL_REMINDER_SNOOZE_STORAGE_KEY = 'oddzone.duelReminderSnoozes.v2';
+        const DUEL_REMINDER_OWNER_KEY = 'oddzone.duelReminderOwner.v2';
+        const DUEL_REMINDER_VISIBLE_MS = 3 * 60 * 1000;
+        const DUEL_REMINDER_REPEAT_MS = 5 * 60 * 1000;
+        const POOL_TURN_REPEAT_MS = 60 * 1000;
+        let duelReminderSnoozes = new Map();
+        let duelReminderSnoozeOwner = '';
         try {
-            const stored = JSON.parse(sessionStorage.getItem(POOL_TURN_DISMISSED_STORAGE_KEY) || '[]');
-            if (Array.isArray(stored)) dismissedPoolTurnKeys = new Set(stored.map(String));
-            poolTurnDismissedOwner = sessionStorage.getItem(POOL_TURN_DISMISSED_OWNER_KEY) || '';
+            const stored = JSON.parse(sessionStorage.getItem(DUEL_REMINDER_SNOOZE_STORAGE_KEY) || '[]');
+            if (Array.isArray(stored)) {
+                duelReminderSnoozes = new Map(stored.filter(entry =>
+                    Array.isArray(entry) && entry.length === 2
+                    && typeof entry[0] === 'string'
+                    && Number.isFinite(Number(entry[1]))
+                    && Number(entry[1]) > Date.now()
+                ).map(([key, until]) => [key, Number(until)]));
+            }
+            duelReminderSnoozeOwner = sessionStorage.getItem(DUEL_REMINDER_OWNER_KEY) || '';
         } catch (error) { /* storage unavailable: in-memory set still works */ }
 
-        function rememberDismissedPoolTurnKey(key) {
+        function rememberDuelReminderSnooze(key, repeatDelayMs) {
             const value = String(key || '');
             if (!value) return;
-            dismissedPoolTurnKeys.add(value);
+            duelReminderSnoozes.set(value, Date.now() + repeatDelayMs);
             try {
-                // Keep the set bounded: the newest 200 keys are plenty.
-                const keys = [...dismissedPoolTurnKeys].slice(-200);
-                dismissedPoolTurnKeys = new Set(keys);
-                sessionStorage.setItem(POOL_TURN_DISMISSED_STORAGE_KEY, JSON.stringify(keys));
-                sessionStorage.setItem(POOL_TURN_DISMISSED_OWNER_KEY, String(poolTurnDismissedOwner || ''));
+                const entries = [...duelReminderSnoozes].slice(-200);
+                duelReminderSnoozes = new Map(entries);
+                sessionStorage.setItem(DUEL_REMINDER_SNOOZE_STORAGE_KEY, JSON.stringify(entries));
+                sessionStorage.setItem(DUEL_REMINDER_OWNER_KEY, String(duelReminderSnoozeOwner || ''));
             } catch (error) { /* storage unavailable: in-memory set still works */ }
         }
 
         // Start a clean, per-account set. Called on sign-in when the account
         // changed (and on sign-out), never on a page reload of the SAME user.
-        function resetDismissedPoolTurnKeys(ownerId) {
-            dismissedPoolTurnKeys = new Set();
-            poolTurnDismissedOwner = String(ownerId || '');
+        function resetDuelReminderSnoozes(ownerId) {
+            duelReminderSnoozes = new Map();
+            duelReminderSnoozeOwner = String(ownerId || '');
             try {
-                sessionStorage.setItem(POOL_TURN_DISMISSED_STORAGE_KEY, '[]');
-                sessionStorage.setItem(POOL_TURN_DISMISSED_OWNER_KEY, poolTurnDismissedOwner);
+                sessionStorage.setItem(DUEL_REMINDER_SNOOZE_STORAGE_KEY, '[]');
+                sessionStorage.setItem(DUEL_REMINDER_OWNER_KEY, duelReminderSnoozeOwner);
             } catch (error) { /* storage unavailable */ }
         }
 
-        function isPoolTurnKeyDismissed(key) {
-            return !!key && dismissedPoolTurnKeys.has(String(key));
+        function isDuelReminderSnoozed(key) {
+            const value = String(key || '');
+            const until = Number(duelReminderSnoozes.get(value) || 0);
+            if (!value || until <= Date.now()) {
+                duelReminderSnoozes.delete(value);
+                return false;
+            }
+            return true;
         }
 
         // A stable key for one opponent hand-off: the row's turn counter when
@@ -7812,15 +7845,14 @@
 
         function showPoolTurnToast(notification) {
             if (!notification?.challenge_id) return;
-            // Already at the table: the turn is being played, not pending.
-            if (activeTimedMatch && activeTimedMatch.gameId === '8ball') return;
-            // This exact hand-off was already dismissed (poll/Realtime reload
-            // of the same row): never raise it again.
-            if (isPoolTurnKeyDismissed(notification.turn_key)) return;
-            // Keep listening for the NEXT hand-off onto this seat, so a swipe-up
-            // hides this turn only and the rival's next finish re-raises it.
-            const watchMatchId = notification.match_id || notification.source_challenge_id || notification.challenge_id;
-            if (watchMatchId) watchPoolTurnForMatch(watchMatchId);
+            const isChallengeReminder = notification.reminder_kind === 'challenge';
+            const reminderKind = isChallengeReminder ? 'challenge' : 'pool_turn';
+            if (isChallengeReminder ? !!activeTimedMatch : (activeTimedMatch && activeTimedMatch.gameId === '8ball')) return;
+            if (isDuelReminderSnoozed(notification.turn_key)) return;
+            if (!isChallengeReminder) {
+                const watchMatchId = notification.match_id || notification.source_challenge_id || notification.challenge_id;
+                if (watchMatchId) watchPoolTurnForMatch(watchMatchId);
+            }
             let toast = document.getElementById('pool-turn-toast');
             if (!toast) {
                 toast = document.createElement('div');
@@ -7828,7 +7860,7 @@
                 toast.setAttribute('role', 'button');
                 toast.setAttribute('tabindex', '0');
                 toast.setAttribute('aria-live', 'polite');
-                toast.setAttribute('aria-label', 'Your turn in 8-Ball Pool. Tap to open, or swipe up to dismiss.');
+                toast.setAttribute('aria-label', 'Challenge reminder. Tap to open, or swipe up to snooze.');
                 const text = document.createElement('div');
                 text.className = 'pool-turn-toast-text';
                 const button = document.createElement('button');
@@ -7873,18 +7905,30 @@
             toast.dataset.challengeId = String(notification.challenge_id);
             toast.dataset.matchId = String(notification.match_id || notification.source_challenge_id || notification.challenge_id || '');
             toast.dataset.turnKey = String(notification.turn_key || '');
+            toast.dataset.reminderKind = reminderKind;
             toast.dataset.swipeGuard = '0';
             resetPoolToastAccent(toast);
             const textEl = toast.querySelector('.pool-turn-toast-text');
-            // The clock is a child of the text node, so set the copy first and
-            // re-append the clock (textContent would wipe it out).
             const clockEl = textEl.querySelector('.pool-turn-toast-clock');
-            textEl.textContent = 'Your Turn! Your 8-Ball Pool opponent has finished their turn. ';
-            if (clockEl) textEl.append(clockEl);
-            if (clockEl) {
-                // Show a neutral placeholder until the server baseline arrives.
-            clockEl.textContent = poolTurnBaselineByMatch[toast.dataset.matchId] ? formatPoolCountdown(poolTurnSecondsLeft(toast.dataset.matchId)) : '…';
-                clockEl.style.cssText = 'display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background:rgba(52,211,153,.18);color:#a7f3d0;font:900 12px/1.5 ui-monospace,monospace;letter-spacing:.02em;vertical-align:baseline';
+            if (isChallengeReminder) {
+                const title = GAME_CATALOG.find(game => game.id === notification.game_id)?.title || notification.game_title || 'Game';
+                textEl.textContent = `${title} challenge is waiting. Play against ${notification.opponent_name || 'your opponent'}.`;
+                if (clockEl) {
+                    clockEl.style.display = 'none';
+                    textEl.append(clockEl);
+                }
+                toast.querySelector('.pool-turn-toast-btn').textContent = 'Play Match';
+            } else {
+                textEl.textContent = 'Your Turn! Your 8-Ball Pool opponent has finished their turn. ';
+                if (clockEl) textEl.append(clockEl);
+                if (clockEl) {
+                    clockEl.style.display = 'inline-block';
+                    clockEl.textContent = poolTurnBaselineByMatch[toast.dataset.matchId]
+                        ? formatPoolCountdown(poolTurnSecondsLeft(toast.dataset.matchId))
+                        : '…';
+                    clockEl.style.cssText = 'display:inline-block;margin-left:6px;padding:1px 7px;border-radius:999px;background:rgba(52,211,153,.18);color:#a7f3d0;font:900 12px/1.5 ui-monospace,monospace;letter-spacing:.02em;vertical-align:baseline';
+                }
+                toast.querySelector('.pool-turn-toast-btn').textContent = 'Your Turn! Open';
             }
             toast.classList.remove('hidden');
             // Re-entry from the hidden state: force the browser to see the
@@ -7893,17 +7937,110 @@
             toast.style.transition = 'transform .2s ease-out, opacity .2s ease-out';
             toast.style.transform = 'translate3d(0,0,0)';
             toast.style.opacity = '1';
-            startPoolTurnCountdown();
-            // Auto-hide after 5 s — a single timer, re-armed on every raise. The
-            // banner stays readable but never blocks the UI, and swipe-up
-            // dismisses it instantly at any point.
-            armPoolTurnAutoHide(toast, 5000);
-            // Pull the authoritative start time, then re-paint from the real
-            // server clock. The auto-hide is NOT re-armed here: doing so let a
-            // slow sync push the hide out again and again.
-            void syncPoolTurnBaseline(toast.dataset.matchId).then(() => {
-                if (!toast.classList.contains('hidden')) startPoolTurnCountdown();
+            if (isChallengeReminder) {
+                stopPoolTurnCountdown();
+            } else {
+                startPoolTurnCountdown();
+                void syncPoolTurnBaseline(toast.dataset.matchId).then(() => {
+                    if (!toast.classList.contains('hidden')) startPoolTurnCountdown();
+                });
+            }
+            armPoolTurnAutoHide(toast, DUEL_REMINDER_VISIBLE_MS);
+        }
+
+        const UNPLAYED_DUEL_REMINDER_POLL_MS = 30 * 1000;
+        let unplayedDuelReminderPoll = null;
+        let unplayedDuelReminderInFlight = false;
+        let unplayedDuelReminderVisibilityBound = false;
+
+        async function refreshUnplayedDuelReminder() {
+            if (!activeUser?.id || activeUser.isGuest || unplayedDuelReminderInFlight) return;
+            const toast = document.getElementById('pool-turn-toast');
+            if (activeTimedMatch || activeDuelSearch) {
+                if (toast?.dataset.reminderKind === 'challenge' && !toast.classList.contains('hidden')) {
+                    hidePoolTurnToast(toast, { remember: false });
+                }
+                return;
+            }
+
+            const userId = String(activeUser.id);
+            const client = getSupabaseAuthClient();
+            if (!client) throw new Error('The challenge service is unavailable.');
+            unplayedDuelReminderInFlight = true;
+            try {
+                const { data, error } = await client
+                    .from('stake_challenges')
+                    .select('id, game_id, opponent_id, opponent_name, status, score_submitted_at, settled_at, refund_amount, created_at')
+                    .eq('user_id', userId)
+                    .not('opponent_id', 'is', null)
+                    .is('score_submitted_at', null)
+                    .is('settled_at', null)
+                    .is('refund_amount', null)
+                    .in('status', ['playing', 'queued', 'solo'])
+                    .neq('game_id', '8ball')
+                    .order('created_at', { ascending: true })
+                    .limit(20);
+                if (error) throw error;
+                if (String(activeUser?.id || '') !== userId) return;
+
+                const pending = (data || []).find(challenge =>
+                    !isDuelReminderSnoozed(`duel:${challenge.id}`)
+                );
+                const currentToast = document.getElementById('pool-turn-toast');
+                if (!pending) {
+                    if (currentToast?.dataset.reminderKind === 'challenge'
+                        && !currentToast.classList.contains('hidden')) {
+                        hidePoolTurnToast(currentToast, { remember: false });
+                    }
+                    return;
+                }
+                if (currentToast && !currentToast.classList.contains('hidden')) {
+                    if (currentToast.dataset.reminderKind === 'challenge'
+                        && currentToast.dataset.challengeId === String(pending.id)) return;
+                    return;
+                }
+
+                showPoolTurnToast({
+                    challenge_id: String(pending.id),
+                    match_id: String(pending.id),
+                    turn_key: `duel:${pending.id}`,
+                    reminder_kind: 'challenge',
+                    game_id: pending.game_id,
+                    opponent_name: pending.opponent_name
+                });
+            } finally {
+                unplayedDuelReminderInFlight = false;
+            }
+        }
+
+        function startUnplayedDuelReminderPolling() {
+            clearInterval(unplayedDuelReminderPoll);
+            void refreshUnplayedDuelReminder().catch(error => {
+                console.warn('Could not load unplayed challenge reminders:', error);
             });
+            unplayedDuelReminderPoll = setInterval(() => {
+                void refreshUnplayedDuelReminder().catch(error => {
+                    console.warn('Could not refresh unplayed challenge reminders:', error);
+                });
+            }, UNPLAYED_DUEL_REMINDER_POLL_MS);
+            if (!unplayedDuelReminderVisibilityBound) {
+                unplayedDuelReminderVisibilityBound = true;
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState !== 'visible') return;
+                    void refreshUnplayedDuelReminder().catch(error => {
+                        console.warn('Could not refresh unplayed challenge reminders:', error);
+                    });
+                });
+            }
+        }
+
+        function stopUnplayedDuelReminderPolling() {
+            clearInterval(unplayedDuelReminderPoll);
+            unplayedDuelReminderPoll = null;
+            const toast = document.getElementById('pool-turn-toast');
+            if (toast && !toast.classList.contains('hidden')) {
+                hidePoolTurnToast(toast, { remember: false });
+            }
         }
 
         // Distinct Web Audio "click" for the banner's Open button. One shared
@@ -7955,6 +8092,10 @@
             const challengeId = String(toast.dataset.challengeId || '');
             playPoolTurnClickSound();
             hidePoolTurnToast(toast);
+            if (toast.dataset.reminderKind === 'challenge') {
+                void openDuelFromNotification(challengeId);
+                return;
+            }
             if (!challengeId) {
                 // Never a dead click: with no id, ask the server which of this
                 // player's pool matches is actually on their turn.
@@ -8048,8 +8189,16 @@
                     ? 'Your opponent ran out of time. The 8-Ball match is yours.'
                     : (row.body || 'Your 8-Ball turn is about to expire. Play now or forfeit the match.');
             toast.dataset.challengeId = String(row.challenge_id || toast.dataset.challengeId || '');
+            toast.dataset.reminderKind = 'pool_turn';
+            toast.dataset.turnKey = `deadline:${row.id || row.challenge_id || ''}`;
             toast.dataset.swipeGuard = '0';
-            toast.querySelector('.pool-turn-toast-text').textContent = text;
+            const textEl = toast.querySelector('.pool-turn-toast-text');
+            const clockEl = textEl.querySelector('.pool-turn-toast-clock');
+            textEl.textContent = text;
+            if (clockEl) {
+                clockEl.style.display = 'none';
+                textEl.append(clockEl);
+            }
             const button = toast.querySelector('.pool-turn-toast-btn');
             if (button) button.textContent = lost || won ? 'View Match' : 'Play Now';
             applyToastStyles(toast);
@@ -8213,9 +8362,6 @@
         function stopPoolTurnWatch() {
             clearInterval(poolTurnWatchInterval);
             poolTurnWatchInterval = null;
-            // Forget the signature too: the NEXT watch (a new hand-off) must be
-            // able to raise the banner for its own turn key.
-            poolTurnNotifiedSignature = '';
             const client = getSupabaseAuthClient();
             if (poolTurnWatchChannel && client) {
                 try { client.removeChannel(poolTurnWatchChannel); } catch (error) { /* already gone */ }
@@ -8263,25 +8409,18 @@
                     return;
                 }
                 if (Number(row.current_turn) !== seat) {
-                    // The turn moved back to them: the next hand-off onto my
-                    // seat is a genuinely new notification.
-                    poolTurnNotifiedSignature = '';
                     return;
                 }
-                // ONE key per opponent hand-off. It is the same value the
-                // dismissed set is keyed on, so the 20 s poll, the Realtime
-                // tick and a reload all agree about "this turn, already
-                // seen". A new hand-off bumps turn_number and gets a new key.
+                // ONE key per opponent hand-off. The snooze expires so the
+                // same unplayed turn can remind again; a new hand-off gets a
+                // new key immediately.
                 const turnKey = poolTurnKeyFor(row, key);
-                const signature = turnKey;
-                if (signature === poolTurnNotifiedSignature) return;
-                if (isPoolTurnKeyDismissed(turnKey)) {
-                    // Already shown and hidden: stay quiet, but keep the
-                    // signature so the poll does not re-evaluate it each tick.
-                    poolTurnNotifiedSignature = signature;
-                    return;
+                const toast = document.getElementById('pool-turn-toast');
+                if (toast && !toast.classList.contains('hidden')) {
+                    if (toast.dataset.reminderKind !== 'challenge') return;
+                    hidePoolTurnToast(toast, { remember: false });
                 }
-                poolTurnNotifiedSignature = signature;
+                if (isDuelReminderSnoozed(turnKey)) return;
                 showPoolTurnToast({
                     challenge_id: String(myChallengeId),
                     match_id: key,
@@ -8323,8 +8462,6 @@
             }
         }
         let poolTurnVisibilityBound = false;
-
-        let poolTurnNotifiedSignature = '';
 
         function subscribePoolTurnNotifications() {
             const client = getSupabaseAuthClient();
@@ -8394,11 +8531,12 @@
             const newest = (rows || []).find(isPoolTurnNotification);
             if (!newest || String(newest.id) === String(lastSeenPoolTurnNotificationId)) return;
             lastSeenPoolTurnNotificationId = newest.id;
-            if (newest.read_at) return;
             const turnKey = poolTurnKeyFor(newest, newest.match_id || newest.challenge_id);
-            // A reload re-reads the same unread row: the persisted dismissed
-            // set is what stops it from raising the banner a second time.
-            if (isPoolTurnKeyDismissed(turnKey)) return;
+            const watchMatchId = newest.match_id || newest.source_challenge_id || newest.challenge_id;
+            if (watchMatchId) watchPoolTurnForMatch(watchMatchId);
+            // Read status does not mean the player has taken their turn. Keep
+            // watching until the live match changes; snoozes only delay repeats.
+            if (isDuelReminderSnoozed(turnKey)) return;
             showPoolTurnToast({ ...newest, turn_key: turnKey });
         }
 
@@ -10273,13 +10411,13 @@
         window.switchAuthTab = switchAuthTab;
 
         // Turn-banner handles. They are script-scoped, and the banner can be
-        // raised from several async paths; exposing them makes the dismissal
-        // rules inspectable (and testable) without touching the internals.
+        // raised from several async paths; expose the snoozes for diagnostics.
         try {
             window.showPoolTurnToast = showPoolTurnToast;
             window.hidePoolTurnToast = hidePoolTurnToast;
             window.poolTurnKeyFor = poolTurnKeyFor;
-            window.dismissedPoolTurnKeys = dismissedPoolTurnKeys;
+            window.dismissedPoolTurnKeys = duelReminderSnoozes;
+            window.duelReminderSnoozes = duelReminderSnoozes;
         } catch (error) {
             console.warn('Could not expose the turn-banner handles:', error);
         }
