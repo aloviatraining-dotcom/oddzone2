@@ -126,6 +126,8 @@ serve(async (req: Request) => {
       return json({ error: "Could not check whether this payment was already credited." }, 500);
     }
 
+    let bonusCredited = 0;
+    let alreadyCredited = false;
     if (existing) {
       if (existing.user_id !== userId) {
         return json({ error: "This payment was already credited to another account." }, 409);
@@ -133,39 +135,47 @@ serve(async (req: Request) => {
       if (Number(existing.amount) !== paidNaira || String(existing.bonus_tier || "standard") !== bonusTier) {
         return json({ error: "This payment reference was credited with different payment details." }, 409);
       }
-      // A retry of an already-credited reference is a success, not an error:
-      // the money is in the wallet, which is exactly what the client asked for.
-      // Answering 409 here made the app report a failure for a deposit that
-      // had in fact gone through.
-      return json({
-        success: true,
-        credited: Number(existing.amount),
-        bonus_credited: Number(existing.bonus_amount || 0),
-        bonus_tier: existing.bonus_tier || "standard",
-        already_credited: true,
-        reference,
+      bonusCredited = Number(existing.bonus_amount || 0);
+      alreadyCredited = true;
+    } else {
+      // This callback path is also the synchronous fallback when Paystack's
+      // webhook hasn't arrived. record_deposit() is idempotent by reference.
+      const { data, error: creditErr } = await service.rpc("record_deposit", {
+        p_user_id: userId,
+        p_amount: paidNaira,
+        p_reference: reference,
+        p_bonus_tier: bonusTier,
       });
+
+      if (creditErr) {
+        return json({ error: creditErr.message }, 500);
+      }
+      bonusCredited = Number(data?.bonus_credited || 0);
     }
 
-    // Credit through the SECURITY DEFINER function — the only path that can
-    // move a balance now that the profiles UPDATE policy is gone.
-    const { data, error: creditErr } = await service.rpc("record_deposit", {
-      p_user_id: userId,
-      p_amount: paidNaira,
-      p_reference: reference,
-      p_bonus_tier: bonusTier,
+    const { data: wallet, error: walletError } = await service
+      .from("profiles")
+      .select("wallet_balance,cash_balance,bonus_balance,bonus_wager_progress,bonus_wager_target")
+      .eq("id", userId)
+      .single();
+    if (walletError) {
+      console.error("Could not read the wallet after deposit verification:", walletError.message);
+      return json({ error: "Deposit was confirmed, but the updated wallet could not be loaded yet." }, 500);
+    }
+
+    return json({
+      success: true,
+      credited: paidNaira,
+      bonus_credited: bonusCredited,
+      bonus_tier: bonusTier,
+      already_credited: alreadyCredited,
+      reference,
+      wallet_balance: Number(wallet.wallet_balance),
+      cash_balance: Number(wallet.cash_balance),
+      bonus_balance: Number(wallet.bonus_balance),
+      bonus_wager_progress: Number(wallet.bonus_wager_progress),
+      bonus_wager_target: Number(wallet.bonus_wager_target),
     });
-
-    if (creditErr) {
-      return json({ error: creditErr.message }, 500);
-    }
-
-    // Persist the reference so a replay is caught above. The previous version
-    // updated "the newest row for this user" without filtering on the reference,
-    // which stamped the reference onto an unrelated transaction (a duel entry,
-    // say) and left the deposit row itself unmarked — so the duplicate guard
-    // above never matched and a replayed reference could credit twice.
-    return json({ success: true, credited: paidNaira, reference, ...data });
   } catch (err) {
     return json({ error: (err as Error).message }, 500);
   }

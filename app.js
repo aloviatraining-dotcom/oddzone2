@@ -1208,15 +1208,18 @@
             const email = (user.email || '').toLowerCase();
             const metadata = user.user_metadata || {};
             const name = user.name || metadata.username || metadata.full_name || metadata.name || email.split('@')[0] || 'Player';
+            const totalBalance = Number(walletBalance ?? user.walletBalance ?? 0);
+            const suppliedBonusBalance = user.bonusBalance == null ? null : Number(user.bonusBalance);
+            const cashBalance = Number(user.cashBalance ?? Math.max(0, totalBalance - (suppliedBonusBalance ?? 0)));
             enterApp({
                 id: user.id || null,
                 name,
                 email,
                 photo: user.photo || metadata.avatar_url || null,
                 isGuest: Boolean(user.isGuest),
-                walletBalance: walletBalance ?? user.walletBalance ?? 0,
-                cashBalance: user.cashBalance ?? walletBalance ?? user.walletBalance ?? 0,
-                bonusBalance: user.bonusBalance || 0,
+                walletBalance: totalBalance,
+                cashBalance,
+                bonusBalance: suppliedBonusBalance ?? Math.max(0, totalBalance - cashBalance),
                 bonusWagerProgress: user.bonusWagerProgress || 0,
                 bonusWagerTarget: user.bonusWagerTarget || 0
             });
@@ -1250,8 +1253,10 @@
 
                     if (profile) {
                         walletBalance = Number(profile.wallet_balance || 0);
-                        cashBalance = Number(profile.cash_balance ?? walletBalance);
-                        bonusBalance = Number(profile.bonus_balance || 0);
+                        const profileCash = profile.cash_balance == null ? null : Number(profile.cash_balance);
+                        const profileBonus = profile.bonus_balance == null ? null : Number(profile.bonus_balance);
+                        cashBalance = profileCash ?? Math.max(0, walletBalance - (profileBonus ?? 0));
+                        bonusBalance = profileBonus ?? Math.max(0, walletBalance - cashBalance);
                         bonusWagerProgress = Number(profile.bonus_wager_progress || 0);
                         bonusWagerTarget = Number(profile.bonus_wager_target || 0);
                         serverPracticeXp = Number(profile.practice_xp || 0);
@@ -1324,8 +1329,9 @@
         function enterApp(user) {
             saveCurrentUserSession(user);
             userWalletBalance = Number(user.walletBalance || 0);
-            userWalletCashBalance = Number(user.cashBalance ?? userWalletBalance);
-            userWalletBonusBalance = Number(user.bonusBalance || 0);
+            const suppliedBonusBalance = user.bonusBalance == null ? null : Number(user.bonusBalance);
+            userWalletCashBalance = Number(user.cashBalance ?? Math.max(0, userWalletBalance - (suppliedBonusBalance ?? 0)));
+            userWalletBonusBalance = Number(suppliedBonusBalance ?? Math.max(0, userWalletBalance - userWalletCashBalance));
             userBonusWagerProgress = Number(user.bonusWagerProgress || 0);
             userBonusWagerTarget = Number(user.bonusWagerTarget || 0);
             document.getElementById('greeting-username').innerText = activeUser.name;
@@ -2167,10 +2173,31 @@
             if (!Number.isFinite(bonus) || bonus < 0) {
                 throw depositVerifyError('The server returned an invalid bonus amount.', 'bad_response', response.status);
             }
+            const walletValues = {
+                balance: Number(body.wallet_balance),
+                cashBalance: Number(body.cash_balance),
+                bonusBalance: Number(body.bonus_balance),
+                wagerProgress: Number(body.bonus_wager_progress),
+                wagerTarget: Number(body.bonus_wager_target)
+            };
+            const hasWalletSnapshot = [
+                body.wallet_balance,
+                body.cash_balance,
+                body.bonus_balance,
+                body.bonus_wager_progress,
+                body.bonus_wager_target
+            ].some(value => value != null);
+            if (hasWalletSnapshot && !Object.values(walletValues).every(value => Number.isSafeInteger(value) && value >= 0)) {
+                throw depositVerifyError('The server returned an invalid wallet balance snapshot.', 'bad_response', response.status);
+            }
+            if (hasWalletSnapshot && walletValues.cashBalance + walletValues.bonusBalance !== walletValues.balance) {
+                throw depositVerifyError('The server returned inconsistent wallet balances.', 'bad_response', response.status);
+            }
             return {
                 credited,
                 bonus,
-                bonusTier: String(body.bonus_tier || 'standard')
+                bonusTier: String(body.bonus_tier || 'standard'),
+                wallet: hasWalletSnapshot ? walletValues : null
             };
         }
 
@@ -2250,6 +2277,14 @@
                 );
                 clearPendingDeposit();
                 updatePendingDepositUI();
+                if (credited.wallet) {
+                    userWalletBalance = credited.wallet.balance;
+                    userWalletCashBalance = credited.wallet.cashBalance;
+                    userWalletBonusBalance = credited.wallet.bonusBalance;
+                    userBonusWagerProgress = credited.wallet.wagerProgress;
+                    userBonusWagerTarget = credited.wallet.wagerTarget;
+                    updateWalletDisplay();
+                }
                 await refreshWalletFromServer();
                 const transactions = JSON.parse(localStorage.getItem(STORAGE_KEYS.transactions) || '[]');
                 if (!transactions.some(transaction => transaction.reference === pending.reference)) {
@@ -2368,6 +2403,14 @@
                 progressBar.style.width = `${percent}%`;
             }
             localStorage.setItem(STORAGE_KEYS.walletBalance, String(userWalletBalance));
+            if (activeUser) {
+                activeUser.walletBalance = userWalletBalance;
+                activeUser.cashBalance = userWalletCashBalance;
+                activeUser.bonusBalance = userWalletBonusBalance;
+                activeUser.bonusWagerProgress = userBonusWagerProgress;
+                activeUser.bonusWagerTarget = userBonusWagerTarget;
+                localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(activeUser));
+            }
             if (activeUser?.email) {
                 const users = readUsers();
                 const userIndex = users.findIndex(user => user.email.toLowerCase() === activeUser.email.toLowerCase());
@@ -2404,11 +2447,22 @@
                     .eq('id', activeUser.id)
                     .single();
                 if (error) throw error;
-                userWalletBalance = Number(data.wallet_balance || 0);
-                userWalletCashBalance = Number(data.cash_balance ?? userWalletBalance);
-                userWalletBonusBalance = Number(data.bonus_balance || 0);
-                userBonusWagerProgress = Number(data.bonus_wager_progress || 0);
-                userBonusWagerTarget = Number(data.bonus_wager_target || 0);
+                const totalBalance = Number(data.wallet_balance);
+                const cashFromServer = data.cash_balance == null ? null : Number(data.cash_balance);
+                const bonusFromServer = data.bonus_balance == null ? null : Number(data.bonus_balance);
+                const bonusBalance = bonusFromServer
+                    ?? Math.max(0, totalBalance - (cashFromServer ?? userWalletCashBalance));
+                const cashBalance = cashFromServer ?? Math.max(0, totalBalance - bonusBalance);
+                if (![totalBalance, cashBalance, bonusBalance].every(Number.isFinite)
+                    || totalBalance < 0 || cashBalance < 0 || bonusBalance < 0
+                    || cashBalance + bonusBalance !== totalBalance) {
+                    throw new Error('The server returned inconsistent wallet balances.');
+                }
+                userWalletBalance = totalBalance;
+                userWalletCashBalance = cashBalance;
+                userWalletBonusBalance = bonusBalance;
+                userBonusWagerProgress = Number(data.bonus_wager_progress ?? userBonusWagerProgress);
+                userBonusWagerTarget = Number(data.bonus_wager_target ?? userBonusWagerTarget);
                 updateWalletDisplay();
             } catch (e) {
                 // Keep the current value rather than flashing a wrong one.
