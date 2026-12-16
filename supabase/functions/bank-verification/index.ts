@@ -103,7 +103,7 @@ serve(async (req: Request) => {
       "Content-Type": "application/json",
     };
 
-    if (action === "request_withdrawal") {
+    if (action === "withdraw" || action === "request_withdrawal") {
       const amount = Number(body.amount);
       const requestId = body.request_id;
       const bankCode = typeof body.bank_code === "string" ? body.bank_code.trim() : "";
@@ -114,7 +114,7 @@ serve(async (req: Request) => {
         return json({ success: false, error: "Provide a valid withdrawal amount, request ID, bank, and account number." }, 400);
       }
       if (!serviceKey) {
-        console.error("SUPABASE_SERVICE_ROLE_KEY is not configured for withdrawal requests.");
+        console.error("SUPABASE_SERVICE_ROLE_KEY is not configured for withdrawals.");
         return json({ success: false, error: "Withdrawals are temporarily unavailable." }, 503);
       }
 

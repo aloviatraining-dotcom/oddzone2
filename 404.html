@@ -1395,7 +1395,7 @@
                     <h3 class="font-bold text-base">Withdraw Funds</h3>
                     <button type="button" onclick="closeWithdrawModal()" class="text-slate-400 hover:text-white" aria-label="Close withdrawal modal"><i class="fa-solid fa-xmark text-lg"></i></button>
                 </div>
-                <p class="text-xs leading-5 text-slate-400">Withdrawals are sent directly to your Nigerian bank account. Minimum: ₦1,000.</p>
+                <p class="text-xs leading-5 text-slate-400">Withdrawals are processed to your Nigerian bank account. Bank transfer timing may vary. Minimum: ₦1,000.</p>
                 <div>
                     <label class="block text-xs font-semibold text-slate-300 mb-1">Bank Name</label>
                     <select id="withdraw-bank" onchange="resolveWithdrawAccountName()" class="w-full bg-darkBg border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-accentGreen transition">
@@ -1426,7 +1426,7 @@
                 </div>
                 <button type="button" id="btn-submit-withdrawal" onclick="submitWithdrawal()" class="w-full rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-500 py-3.5 text-sm font-extrabold text-[#08130e] shadow-lg shadow-emerald-500/20 transition hover:brightness-105 flex items-center justify-center gap-2">
                     <i class="fa-solid fa-arrow-up-from-bracket text-xs"></i>
-                    <span>REQUEST WITHDRAWAL</span>
+                    <span>WITHDRAW</span>
                 </button>
                 <p id="withdraw-status-msg" class="min-h-4 text-center text-xs text-rose-300"></p>
             </div>
@@ -1457,8 +1457,8 @@
                         <li><strong>Practice Runs:</strong> Play 2-minute timed runs completely free to sharpen your scores and climb the practice leaderboard.</li>
                         <li><strong>1v1 Stake Challenges:</strong> Stake Naira (₦100 – ₦5,000) on your favorite games. Play a 2-minute match and submit your best score.</li>
                         <li><strong>Matchmaking:</strong> The platform matches you with an opponent who played at the same stake. The player with the highest score wins the pool (less 10% platform fee).</li>
-                        <li><strong>Instant Deposits & Fast Payouts:</strong> Deposit seamlessly via Paystack. Withdraw directly to any verified Nigerian bank account.</li>
-                        <li><strong>Account Safety:</strong> Bank account details are resolved securely through Paystack when you request a withdrawal.</li>
+                        <li><strong>Deposits & Withdrawals:</strong> Deposit via Paystack and withdraw to a verified Nigerian bank account. Transfer timing may vary.</li>
+                        <li><strong>Account Safety:</strong> Bank account details are resolved securely through Paystack when you withdraw funds.</li>
                     </ul>
                 </div>
                 <button type="button" onclick="closeAboutModal()" class="w-full py-3.5 bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl text-xs transition">Got It</button>
@@ -1502,7 +1502,7 @@
                 <div class="space-y-3 text-xs leading-5 text-slate-300">
                     <p class="text-slate-400 text-[11px]">Effective: September 2026</p>
                     <h4 class="font-bold text-white text-sm">1. Age & Eligibility:</h4>
-                    <p>You must be at least 18 years of age to participate in real-money stake challenges or request cash withdrawals.</p>
+                    <p>You must be at least 18 years of age to participate in real-money stake challenges or withdraw cash.</p>
                     <h4 class="font-bold text-white text-sm pt-1">2. Pure Skill Gaming:</h4>
                     <p>OddZone competitions are 100% games of skill. Game outcomes depend entirely on player hand-eye coordination, timing, and score optimization, not random chance.</p>
                     <h4 class="font-bold text-white text-sm pt-1">3. Stake & Payout Rules:</h4>

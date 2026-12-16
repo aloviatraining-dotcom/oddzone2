@@ -910,7 +910,12 @@
         }
 
         function getWithdrawalStatusLabel(status) {
-            return status === 'Approved' ? 'Completed' : status;
+            const normalized = String(status || '').toLowerCase();
+            if (normalized === 'approved' || normalized === 'completed') return 'Completed';
+            if (normalized === 'pending' || normalized === 'processing') return 'Processing';
+            if (normalized === 'sent' || normalized === 'sent_to_bank') return 'Sent to Bank';
+            if (normalized === 'rejected') return 'Declined';
+            return status || 'Processing';
         }
 
         function renderWalletTransactions() {
@@ -956,7 +961,12 @@
                 if (withdrawals.length) {
                     withdrawalPanel.classList.remove('hidden');
                     withdrawalList.innerHTML = withdrawals.map(withdrawal => {
-                        const statusClass = withdrawal.status === 'Pending' ? 'text-amber-400' : withdrawal.status === 'Processing' ? 'text-blue-400' : 'text-accentGreen';
+                        const normalizedStatus = String(withdrawal.status || '').toLowerCase();
+                        const statusClass = normalizedStatus === 'pending' || normalizedStatus === 'processing'
+                            ? 'text-blue-400'
+                            : normalizedStatus === 'failed' || normalizedStatus === 'rejected'
+                                ? 'text-rose-400'
+                                : 'text-accentGreen';
                         return `
                             <div class="bg-cardBg p-4 rounded-2xl border border-white/10">
                                 <div class="flex justify-between items-center">
@@ -2584,7 +2594,7 @@
             if (!client) { setWdMsg('Could not reach the server. Check your connection.', true); return; }
             if (submitBtn) {
                 submitBtn.disabled = true;
-                submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-xs"></i><span>VERIFYING AND SUBMITTING…</span>';
+                submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-xs"></i><span>PROCESSING WITHDRAWAL…</span>';
             }
             setWdMsg('Verifying your account with Paystack…', false);
             const requestKey = 'oddzone-withdrawal-request:' + activeUser.id;
@@ -2593,13 +2603,13 @@
                 pendingRequest = JSON.parse(localStorage.getItem(requestKey) || 'null');
             } catch (error) {
                 console.error('Could not read the pending withdrawal reference:', error);
-                setWdMsg('A previous withdrawal needs support review before a new request can be submitted.', true);
+                setWdMsg('A previous withdrawal record could not be read. Contact support before withdrawing again.', true);
                 if (submitBtn) submitBtn.disabled = false;
                 return;
             }
             if (pendingRequest && (Number(pendingRequest.amount) !== amount
                 || pendingRequest.bankCode !== bankCode || pendingRequest.accountNumber !== accountNumber)) {
-                setWdMsg('Retry the pending withdrawal with the same amount and bank details before starting another request.', true);
+                setWdMsg('A withdrawal is already processing. Retry it with the same amount and bank details before changing them.', true);
                 if (submitBtn) submitBtn.disabled = false;
                 return;
             }
@@ -2619,9 +2629,9 @@
                 return;
             }
             try {
-                const { data, error } = await client.functions.invoke('bank-verification', {
+                const withdrawalRequest = client.functions.invoke('bank-verification', {
                     body: {
-                        action: 'request_withdrawal',
+                        action: 'withdraw',
                         amount,
                         request_id: requestId,
                         bank_code: bankCode,
@@ -2629,13 +2639,26 @@
                         account_number: accountNumber
                     }
                 });
+                let timeoutId;
+                const timeout = new Promise((_, reject) => {
+                    timeoutId = setTimeout(() => reject(new Error(
+                        'We could not confirm your withdrawal yet. Retry with the same amount and bank details to safely check its status.'
+                    )), 30000);
+                });
+                let result;
+                try {
+                    result = await Promise.race([withdrawalRequest, timeout]);
+                } finally {
+                    clearTimeout(timeoutId);
+                }
+                const { data, error } = result;
                 if (error || !data?.success || !data.withdrawal?.id) {
-                    let message = data?.error || error?.message || 'The server did not confirm the withdrawal request.';
+                    let message = data?.error || error?.message || 'The server could not confirm your withdrawal.';
                     try {
                         const response = error?.context;
                         if (response?.clone) message = (await response.clone().json())?.error || message;
                     } catch (parseError) {
-                        console.warn('Could not read withdrawal submission error:', parseError);
+                        console.warn('Could not read withdrawal error:', parseError);
                     }
                     throw new Error(message);
                 }
@@ -2662,17 +2685,19 @@
                     reference: record.reference
                 });
                 localStorage.setItem(STORAGE_KEYS.transactions, JSON.stringify(transactions.slice(0, 100)));
-                await refreshWalletFromServer();
+                void refreshWalletFromServer().catch(error => {
+                    console.warn('Could not refresh wallet after withdrawal:', error);
+                });
                 renderWalletTransactions();
-                setWdMsg('₦' + amount.toLocaleString() + ' withdrawal request submitted for review. Reference: ' + record.reference);
+                setWdMsg('₦' + amount.toLocaleString() + ' withdrawal received and processing. Bank transfer timing may vary. Reference: ' + record.reference);
                 setTimeout(() => closeWithdrawModal(), 3000);
             } catch (error) {
-                console.error('Withdrawal request failed:', error);
-                setWdMsg(error?.message || 'Could not submit the withdrawal. Please retry.', true);
+                console.error('Withdrawal failed:', error);
+                setWdMsg(error?.message || 'Could not complete the withdrawal. Please retry.', true);
             } finally {
                 if (submitBtn) {
                     submitBtn.disabled = false;
-                    submitBtn.innerHTML = '<i class="fa-solid fa-arrow-up-from-bracket text-xs"></i><span>REQUEST WITHDRAWAL</span>';
+                    submitBtn.innerHTML = '<i class="fa-solid fa-arrow-up-from-bracket text-xs"></i><span>WITHDRAW</span>';
                 }
             }
         }
