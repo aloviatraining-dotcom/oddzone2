@@ -2238,7 +2238,11 @@
         function clearPendingDeposit() {
             const key = pendingDepositStorageKey();
             if (!key) return;
-            localStorage.removeItem(key);
+            try {
+                localStorage.removeItem(key);
+            } catch (error) {
+                console.warn('[OddZone] Could not clear the confirmed deposit from local storage:', error);
+            }
         }
 
         function setDepositStatus(message, isError = false) {
@@ -2259,8 +2263,71 @@
             }
         }
 
-        async function retryPendingDepositConfirmation() {
-            const pending = getPendingDeposit();
+        function showDepositSuccessModal(credited) {
+            const modal = document.getElementById('deposit-success-modal');
+            if (!modal) {
+                console.error('[OddZone] Deposit confirmed, but the success modal is missing from the page.');
+                closeDepositModal();
+                return;
+            }
+
+            const amount = Number(credited.credited || 0);
+            const bonus = Number(credited.bonus || 0);
+            const formatNaira = value => `₦${Number(value || 0).toLocaleString()}`;
+            const amountEl = document.getElementById('deposit-success-amount');
+            const balanceEl = document.getElementById('deposit-success-balance');
+            const bonusPanel = document.getElementById('deposit-success-bonus-panel');
+            const bonusCredit = document.getElementById('deposit-success-bonus-credit');
+            const bonusBalance = document.getElementById('deposit-success-bonus-balance');
+            const playthrough = document.getElementById('deposit-success-playthrough');
+            if (amountEl) amountEl.textContent = formatNaira(amount);
+            if (balanceEl) balanceEl.textContent = formatNaira(userWalletBalance);
+
+            const hasBonusDetails = bonus > 0 || userWalletBonusBalance > 0 || userBonusWagerTarget > 0;
+            bonusPanel?.classList.toggle('hidden', !hasBonusDetails);
+            bonusCredit?.classList.toggle('hidden', bonus <= 0);
+            if (bonusCredit && bonus > 0) {
+                bonusCredit.textContent = `+${formatNaira(bonus)} bonus credited for match play`;
+            }
+            if (bonusBalance) {
+                bonusBalance.textContent = `Bonus balance: ${formatNaira(userWalletBonusBalance)}`;
+            }
+            if (playthrough) {
+                playthrough.textContent = userBonusWagerTarget > 0
+                    ? `Unlock progress: ${formatNaira(userBonusWagerProgress)} / ${formatNaira(userBonusWagerTarget)} played against unique opponents.`
+                    : '';
+                playthrough.classList.toggle('hidden', userBonusWagerTarget <= 0);
+            }
+
+            closeDepositModal();
+            modal.classList.remove('hidden');
+            modal.classList.add('is-open');
+            modal.setAttribute('aria-hidden', 'false');
+            document.getElementById('deposit-success-enter')?.focus();
+        }
+
+        function closeDepositSuccessModal(enterLobby = false) {
+            const modal = document.getElementById('deposit-success-modal');
+            if (modal) {
+                modal.classList.remove('is-open');
+                modal.classList.add('hidden');
+                modal.setAttribute('aria-hidden', 'true');
+            }
+            if (enterLobby) switchTab('home');
+        }
+
+        const depositSuccessModal = document.getElementById('deposit-success-modal');
+        depositSuccessModal?.addEventListener('click', event => {
+            if (event.target === depositSuccessModal) closeDepositSuccessModal();
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && depositSuccessModal?.classList.contains('is-open')) {
+                closeDepositSuccessModal();
+            }
+        });
+
+        async function retryPendingDepositConfirmation(pendingOverride = null) {
+            const pending = pendingOverride || getPendingDeposit();
             if (!pending) {
                 updatePendingDepositUI();
                 return;
@@ -2286,24 +2353,25 @@
                     updateWalletDisplay();
                 }
                 await refreshWalletFromServer();
-                const transactions = JSON.parse(localStorage.getItem(STORAGE_KEYS.transactions) || '[]');
-                if (!transactions.some(transaction => transaction.reference === pending.reference)) {
-                    transactions.unshift({
-                        title: 'Deposit via Paystack',
-                        type: 'deposit',
-                        amount: credited.credited,
-                        detail: credited.bonus
-                            ? `+₦${credited.bonus.toLocaleString()} ${credited.bonusTier} bonus · ${new Date().toLocaleString()}`
-                            : new Date().toLocaleString(),
-                        reference: pending.reference
-                    });
-                    localStorage.setItem(STORAGE_KEYS.transactions, JSON.stringify(transactions.slice(0, 100)));
+                try {
+                    const transactions = JSON.parse(localStorage.getItem(STORAGE_KEYS.transactions) || '[]');
+                    if (!Array.isArray(transactions)) throw new Error('The saved transaction history is not a list.');
+                    if (!transactions.some(transaction => transaction.reference === pending.reference)) {
+                        transactions.unshift({
+                            title: 'Deposit via Paystack',
+                            type: 'deposit',
+                            amount: credited.credited,
+                            detail: credited.bonus
+                                ? `+₦${credited.bonus.toLocaleString()} ${credited.bonusTier} bonus · ${new Date().toLocaleString()}`
+                                : new Date().toLocaleString(),
+                            reference: pending.reference
+                        });
+                        localStorage.setItem(STORAGE_KEYS.transactions, JSON.stringify(transactions.slice(0, 100)));
+                    }
+                } catch (historyError) {
+                    console.error('[OddZone] Deposit was confirmed, but local transaction history could not be updated:', historyError);
                 }
-                setDepositStatus(
-                    `₦${credited.credited.toLocaleString()} deposited`
-                    + (credited.bonus ? ` + ₦${credited.bonus.toLocaleString()} bonus credited for match play.` : ' confirmed.')
-                );
-                setTimeout(() => closeDepositModal(), 2000);
+                showDepositSuccessModal(credited);
             } catch (err) {
                 console.warn('[OddZone] Deposit verification failed:', err?.code || '', err?.status || '', err);
                 setDepositStatus(
@@ -2342,6 +2410,7 @@
                 setDepMsg('Paystack is not loaded. Check your internet connection.', true); return;
             }
             const ref = 'ODZ-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8).toUpperCase();
+            let paymentCallbackReceived = false;
             const handler = PaystackPop.setup({
                 key: PAYSTACK_PUBLIC_KEY,
                 email: activeUser.email,
@@ -2354,6 +2423,7 @@
                     custom_fields: [{ display_name: 'Username', variable_name: 'username', value: activeUser.name }]
                 },
                 callback(response) {
+                    paymentCallbackReceived = true;
                     setDepMsg('Payment received. Verifying with Paystack…');
 
                     // The wallet is credited by the verify-deposit edge
@@ -2362,12 +2432,19 @@
                     // credited right here from `amountNaira`, a value the
                     // player fully controls — opening DevTools and firing this
                     // callback minted any balance they liked.
-                    savePendingDeposit(response.reference, amountNaira, bonusTier);
+                    const pending = {
+                        reference: response.reference,
+                        amount: amountNaira,
+                        bonusTier
+                    };
+                    savePendingDeposit(pending.reference, pending.amount, pending.bonusTier);
                     updatePendingDepositUI();
-                    retryPendingDepositConfirmation();
+                    retryPendingDepositConfirmation(pending);
                 },
                 onClose() {
-                    setDepMsg('Payment window closed. No charge was made.', true);
+                    if (!paymentCallbackReceived) {
+                        setDepMsg('Payment window closed. No charge was made.', true);
+                    }
                 }
             });
             handler.openIframe();
