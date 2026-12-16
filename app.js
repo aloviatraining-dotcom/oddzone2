@@ -4,6 +4,125 @@
         // Android WebView) that erase or skip large inline script blocks still
         // fetch and run this one. Wiring by id with a real listener means the
         // two buttons below cannot depend on script-generated markup chains.
+        function setupWelcomeIntroChime() {
+            const welcome = document.getElementById('view-welcome');
+            if (!welcome) return;
+
+            let played = false;
+            let playbackStarted = false;
+            let resumePending = false;
+            let audioContext = null;
+            let listenersBound = false;
+            const storageKey = 'oddzone_intro_played';
+
+            function hasPlayed() {
+                if (played) return true;
+                try {
+                    played = sessionStorage.getItem(storageKey) === '1';
+                } catch (error) {
+                    console.warn('[OddZone] Could not read the intro playback session flag:', error);
+                }
+                return played;
+            }
+
+            function markPlayed() {
+                played = true;
+                try {
+                    sessionStorage.setItem(storageKey, '1');
+                } catch (error) {
+                    console.warn('[OddZone] Could not save the intro playback session flag:', error);
+                }
+            }
+
+            function isMuted() {
+                try {
+                    return localStorage.getItem('oddzone-game-sound') === 'off';
+                } catch (error) {
+                    console.warn('[OddZone] Could not read the sound preference:', error);
+                    return false;
+                }
+            }
+
+            function welcomeIsVisible() {
+                return !welcome.classList.contains('hidden') && welcome.getClientRects().length > 0;
+            }
+
+            function removeUnlockListeners() {
+                if (!listenersBound) return;
+                welcome.removeEventListener('pointerdown', unlockAndPlay);
+                welcome.removeEventListener('touchstart', unlockAndPlay);
+                welcome.removeEventListener('keydown', unlockAndPlay);
+                listenersBound = false;
+            }
+
+            function playJingle(context) {
+                if (playbackStarted || hasPlayed() || isMuted() || !welcomeIsVisible()) return;
+                playbackStarted = true;
+                removeUnlockListeners();
+                markPlayed();
+
+                const start = context.currentTime;
+                const master = context.createGain();
+                master.gain.setValueAtTime(0.0001, start);
+                master.gain.exponentialRampToValueAtTime(0.2, start + 0.025);
+                master.gain.exponentialRampToValueAtTime(0.0001, start + 1.8);
+                master.connect(context.destination);
+
+                [523.25, 659.25, 783.99, 1046.5].forEach((frequency, index) => {
+                    const noteStart = start + index * 0.16;
+                    const noteEnd = start + 1.76;
+                    const oscillator = context.createOscillator();
+                    const envelope = context.createGain();
+                    oscillator.type = 'triangle';
+                    oscillator.frequency.setValueAtTime(frequency, noteStart);
+                    envelope.gain.setValueAtTime(0.0001, noteStart);
+                    envelope.gain.exponentialRampToValueAtTime(0.42, noteStart + 0.025);
+                    envelope.gain.setValueAtTime(0.42, noteEnd - 0.12);
+                    envelope.gain.exponentialRampToValueAtTime(0.0001, noteEnd);
+                    oscillator.connect(envelope);
+                    envelope.connect(master);
+                    oscillator.start(noteStart);
+                    oscillator.stop(noteEnd + 0.01);
+                });
+            }
+
+            function resumeAndPlay() {
+                if (playbackStarted || hasPlayed() || isMuted() || !welcomeIsVisible()) return;
+                const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+                if (!AudioContextConstructor) return;
+
+                try {
+                    if (!audioContext) audioContext = new AudioContextConstructor();
+                    if (audioContext.state === 'running') {
+                        playJingle(audioContext);
+                        return;
+                    }
+                    if (resumePending || typeof audioContext.resume !== 'function') return;
+                    resumePending = true;
+                    audioContext.resume().then(() => {
+                        resumePending = false;
+                        if (audioContext.state === 'running') playJingle(audioContext);
+                    }).catch(() => {
+                        resumePending = false;
+                    });
+                } catch (error) {
+                    resumePending = false;
+                    console.warn('[OddZone] Could not start the intro chime:', error);
+                }
+            }
+
+            function unlockAndPlay() {
+                resumeAndPlay();
+            }
+
+            if (hasPlayed() || isMuted()) return;
+            welcome.addEventListener('pointerdown', unlockAndPlay);
+            welcome.addEventListener('touchstart', unlockAndPlay, { passive: true });
+            welcome.addEventListener('keydown', unlockAndPlay);
+            listenersBound = true;
+            resumeAndPlay();
+        }
+
         function wireWelcomeAuthButtons() {
             const buttons = [
                 [document.getElementById('btn-start-playing'), 'signup'],
@@ -22,6 +141,7 @@
 
         // This file never executes before its own body is usable; the guard keeps
         // an unexpected host that loads it early from reading a missing element.
+        setupWelcomeIntroChime();
         window.__wireWelcomeAuthButtons = wireWelcomeAuthButtons;
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', wireWelcomeAuthButtons);
