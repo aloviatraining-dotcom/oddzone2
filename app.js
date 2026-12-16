@@ -2380,14 +2380,12 @@
             if (largeBal) largeBal.innerText = `₦${userWalletBalance.toLocaleString()}`;
             const homeBalance = document.getElementById('wallet-home-balance');
             if (homeBalance) homeBalance.innerText = `₦${userWalletBalance.toLocaleString()}`;
-            const homeCash = document.getElementById('wallet-home-cash');
-            if (homeCash) homeCash.textContent = `₦${userWalletCashBalance.toLocaleString()}`;
-            const homeBonus = document.getElementById('wallet-home-bonus');
-            if (homeBonus) homeBonus.textContent = `₦${userWalletBonusBalance.toLocaleString()}`;
             const cashBalance = document.getElementById('wallet-cash-balance');
             if (cashBalance) cashBalance.textContent = `₦${userWalletCashBalance.toLocaleString()}`;
             const bonusBalance = document.getElementById('wallet-bonus-balance');
             if (bonusBalance) bonusBalance.textContent = `₦${userWalletBonusBalance.toLocaleString()}`;
+            const withdrawAvailable = document.getElementById('withdraw-max-balance');
+            if (withdrawAvailable) withdrawAvailable.textContent = `₦${userWalletCashBalance.toLocaleString()}`;
             const progressWrap = document.getElementById('bonus-progress-wrap');
             const progressText = document.getElementById('bonus-progress-text');
             const progressBar = document.getElementById('bonus-progress-bar');
@@ -2676,6 +2674,7 @@
             const msg = document.getElementById('withdraw-status-msg');
             if (msg) msg.textContent = '';
             document.getElementById('withdraw-modal').classList.remove('hidden');
+            void refreshWalletFromServer();
         }
 
         function closeWithdrawModal() {

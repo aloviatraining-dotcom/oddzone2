@@ -36,6 +36,21 @@ const json = (body: unknown, status = 200) =>
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parsePaystackMetadata(value: unknown): Record<string, unknown> | null {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
@@ -89,9 +104,13 @@ serve(async (req: Request) => {
     }
 
     const txn = verifyData.data;
-    const bonusTier = String(txn.metadata?.bonus_tier || "standard");
+    const metadata = parsePaystackMetadata(txn.metadata);
+    if (!metadata) {
+      return json({ error: "Paystack returned invalid payment metadata." }, 400);
+    }
+    const bonusTier = String(metadata.bonus_tier || "standard");
 
-    if (String(txn.metadata?.user_id ?? "") !== userId) {
+    if (String(metadata.user_id ?? "") !== userId) {
       return json({ error: "This payment does not belong to the signed-in account." }, 403);
     }
     if (requestedBonusTier != null && String(requestedBonusTier) !== bonusTier) {

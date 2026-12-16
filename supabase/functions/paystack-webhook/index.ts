@@ -11,6 +11,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function parsePaystackMetadata(value: unknown): Record<string, unknown> | null {
+  if (isRecord(value)) return value;
+  if (typeof value !== "string") return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return isRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
@@ -67,7 +78,11 @@ serve(async (req: Request) => {
       return json({ received: true, ignored: true });
     }
 
-    const metadata = isRecord(transaction.metadata) ? transaction.metadata : {};
+    const metadata = parsePaystackMetadata(transaction.metadata);
+    if (!metadata) {
+      console.error("Ignoring signed Paystack success event with invalid deposit metadata.");
+      return json({ error: "Successful transaction has invalid OddZone metadata." }, 422);
+    }
     const userId = typeof metadata.user_id === "string" ? metadata.user_id : "";
     const reference = typeof transaction.reference === "string" ? transaction.reference.trim() : "";
     const amountKobo = Number(transaction.amount);
