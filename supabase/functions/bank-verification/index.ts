@@ -1,4 +1,5 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -35,6 +36,11 @@ function validAccountNumber(value: unknown): value is string {
   return typeof value === "string" && /^\d{10}$/.test(value);
 }
 
+function validRequestId(value: unknown): value is string {
+  return typeof value === "string"
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
+
 async function readPaystackResponse(response: Response): Promise<PaystackResponse> {
   try {
     const payload: unknown = await response.json();
@@ -57,6 +63,9 @@ serve(async (req: Request) => {
     console.error("PAYSTACK_SECRET_KEY is not configured for bank verification.");
     return json({ success: false, error: "Bank verification is not configured." }, 503);
   }
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
 
   try {
     const url = new URL(req.url);
@@ -78,10 +87,78 @@ serve(async (req: Request) => {
     const action = String(
       body.action ?? body.type ?? url.searchParams.get("action") ?? url.searchParams.get("type") ?? "",
     ).trim().toLowerCase();
+    const authorization = req.headers.get("Authorization");
+    if (!authorization || !supabaseUrl || !anonKey) {
+      return json({ success: false, error: "Sign in to verify a bank account." }, 401);
+    }
+    const userClient = createClient(supabaseUrl, anonKey, {
+      global: { headers: { Authorization: authorization } },
+    });
+    const { data: userData, error: userError } = await userClient.auth.getUser();
+    if (userError || !userData.user) {
+      return json({ success: false, error: "Your session expired. Please sign in again." }, 401);
+    }
     const paystackHeaders = {
       Authorization: `Bearer ${secretKey}`,
       "Content-Type": "application/json",
     };
+
+    if (action === "request_withdrawal") {
+      const amount = Number(body.amount);
+      const requestId = body.request_id;
+      const bankCode = typeof body.bank_code === "string" ? body.bank_code.trim() : "";
+      const bankName = typeof body.bank_name === "string" ? body.bank_name.trim() : "";
+      const accountNumber = typeof body.account_number === "string" ? body.account_number.trim() : "";
+      if (!Number.isSafeInteger(amount) || amount < 1000 || !validRequestId(requestId)
+        || !validBankCode(bankCode) || !bankName || !validAccountNumber(accountNumber)) {
+        return json({ success: false, error: "Provide a valid withdrawal amount, request ID, bank, and account number." }, 400);
+      }
+      if (!serviceKey) {
+        console.error("SUPABASE_SERVICE_ROLE_KEY is not configured for withdrawal requests.");
+        return json({ success: false, error: "Withdrawals are temporarily unavailable." }, 503);
+      }
+
+      const resolveUrl = new URL("https://api.paystack.co/bank/resolve");
+      resolveUrl.searchParams.set("account_number", accountNumber);
+      resolveUrl.searchParams.set("bank_code", bankCode);
+      const resolveResponse = await fetch(resolveUrl, {
+        headers: paystackHeaders,
+        signal: AbortSignal.timeout(15000),
+      });
+      const resolved = await readPaystackResponse(resolveResponse);
+      if (!resolveResponse.ok || resolved.status !== true || !isRecord(resolved.data)
+        || typeof resolved.data.account_name !== "string" || !resolved.data.account_name.trim()) {
+        return json({
+          success: false,
+          error: resolved.message || "Could not resolve that bank account.",
+        }, 422);
+      }
+
+      const service = createClient(supabaseUrl, serviceKey);
+      const { data: withdrawal, error } = await service.rpc("request_withdrawal", {
+        p_user_id: userData.user.id,
+        p_request_id: requestId,
+        p_amount: amount,
+        p_bank_code: bankCode,
+        p_bank_name: bankName,
+        p_account_number: accountNumber,
+        p_account_name: resolved.data.account_name.trim(),
+      });
+      if (error) {
+        const duplicateAccount = error.code === "23505";
+        return json({
+          success: false,
+          error: duplicateAccount
+            ? "This bank account or account-holder name is already linked to another OddZone account."
+            : error.message,
+        }, duplicateAccount ? 409 : 400);
+      }
+      return json({
+        success: true,
+        account_name: resolved.data.account_name.trim(),
+        withdrawal,
+      });
+    }
 
     if (action === "get_banks" || action === "list") {
       const banks: Array<{ name: string; code: string }> = [];

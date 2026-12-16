@@ -139,54 +139,6 @@
         @keyframes mmSearchShimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
         #matchmaking-opponent-card { animation: mmCardIn .35s ease-out; }
         @keyframes mmCardIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
-        #kyc-verification-loading {
-            position: absolute; inset: 0; z-index: 80;
-            padding: 1.5rem;
-            background: rgba(5, 4, 13, 0.88);
-            backdrop-filter: blur(12px);
-        }
-        #kyc-verification-loading:not(.hidden) {
-            display: flex; align-items: center; justify-content: center;
-        }
-        .kyc-loader-card {
-            width: min(100%, 19rem);
-            display: flex; flex-direction: column; align-items: center;
-            gap: 0.7rem; padding: 1.75rem 1.25rem;
-            border: 1px solid rgba(34, 211, 238, 0.2);
-            border-radius: 1.5rem;
-            background: linear-gradient(160deg, rgba(22, 17, 46, 0.98), rgba(11, 8, 22, 0.98));
-            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55), 0 0 34px rgba(34, 211, 238, 0.1);
-        }
-        .kyc-loader-badge {
-            position: relative; width: 5.25rem; height: 5.25rem;
-            display: grid; place-items: center;
-        }
-        .kyc-loader-hex {
-            position: absolute; inset: 0;
-            display: grid; place-items: center;
-            color: #a5f3fc; font-size: 1.1rem; font-weight: 900; letter-spacing: 0.08em;
-            background: linear-gradient(145deg, rgba(34, 211, 238, 0.95), rgba(124, 77, 255, 0.9));
-            clip-path: polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0 50%);
-            animation: kycHexRotate 5s linear infinite;
-            filter: drop-shadow(0 0 13px rgba(34, 211, 238, 0.45));
-        }
-        .kyc-loader-hex::before {
-            content: ""; position: absolute; inset: 3px;
-            background: #100c1b;
-            clip-path: polygon(25% 3%, 75% 3%, 100% 50%, 75% 97%, 25% 97%, 0 50%);
-        }
-        .kyc-loader-hex span { position: relative; z-index: 1; }
-        .kyc-loader-title {
-            color: #fff; font-size: 1rem; font-weight: 800; letter-spacing: 0.01em;
-        }
-        .kyc-loader-detail {
-            min-height: 1.25rem; color: #a5b4c8; font-size: 0.72rem;
-            line-height: 1.4; text-align: center;
-        }
-        @keyframes kycHexRotate { to { transform: rotate(360deg); } }
-        @media (prefers-reduced-motion: reduce) {
-            .kyc-loader-hex { animation-duration: 3s; }
-        }
         #top-nav-bar { padding-top: max(0.75rem, env(safe-area-inset-top)); }
         #bottom-nav { padding-bottom: max(0.75rem, env(safe-area-inset-bottom)); }
         /* Arena header + close (X).
@@ -482,8 +434,10 @@
             <div id="view-home" class="hidden space-y-5 p-5">
                 <section class="grid grid-cols-2 gap-3" aria-label="Account balances">
                     <div class="app-panel p-4">
-                        <div class="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-emerald-300"><span>Naira balance</span><i class="fa-solid fa-money-bill-wave"></i></div>
+                        <div class="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-emerald-300"><span>Total wallet</span><i class="fa-solid fa-money-bill-wave"></i></div>
                         <p id="wallet-home-balance" class="mt-2 text-xl font-extrabold">₦0</p>
+                        <p class="mt-2 text-[10px] text-slate-400">Withdrawable cash <span id="wallet-home-cash" class="font-bold text-white">₦0</span></p>
+                        <p class="mt-1 text-[10px] text-slate-400">Bonus for match play <span id="wallet-home-bonus" class="font-bold text-amber-200">₦0</span></p>
                         <button onclick="switchTab('wallet')" class="mt-3 w-full rounded-lg bg-emerald-500/15 py-2 text-[11px] font-bold text-emerald-200">Deposit / Withdraw</button>
                     </div>
                     <div class="app-panel p-4">
@@ -717,12 +671,22 @@
 
                 <div class="app-panel p-5">
                     <div class="app-row p-4">
-                        <p class="text-[10px] text-slate-400">Available Naira balance</p>
+                        <p class="text-[10px] text-slate-400">Total wallet balance</p>
                         <div class="mt-1 flex items-center justify-between gap-3"><h1 class="text-3xl font-extrabold text-emerald-300" id="wallet-display-large">₦0</h1><button onclick="openDepositModal()" class="rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-bold text-[#06130e]">Deposit</button></div>
+                    </div>
+                    <div class="app-row mt-3 grid grid-cols-2 gap-3 p-4">
+                        <div><p class="text-[10px] text-slate-400">Withdrawable Cash</p><p id="wallet-cash-balance" class="mt-1 text-lg font-extrabold text-emerald-300">₦0</p></div>
+                        <div><p class="text-[10px] text-slate-400">Bonus Balance</p><p id="wallet-bonus-balance" class="mt-1 text-lg font-extrabold text-amber-200">₦0</p></div>
+                    </div>
+                    <div id="bonus-progress-wrap" class="app-row mt-3 hidden p-4">
+                        <p id="bonus-progress-text" class="text-[10px] leading-4 text-slate-300">Bonus Unlock Progress: ₦0 / ₦0 played (Against unique opponents)</p>
+                        <div class="mt-2 h-2 overflow-hidden rounded-full bg-white/10">
+                            <div id="bonus-progress-bar" class="h-full rounded-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all" style="width: 0%"></div>
+                        </div>
                     </div>
                     <div class="app-row mt-3 flex items-center justify-between p-4"><div><p class="text-[10px] text-slate-400">Practice XP</p><p id="wallet-practice-xp" class="mt-1 text-lg font-extrabold text-fuchsia-300">0 XP</p></div><button onclick="switchTab('rewards')" class="rounded-xl bg-fuchsia-500/15 px-4 py-2.5 text-xs font-bold text-fuchsia-200">Rewards</button></div>
                     <button onclick="openWithdrawModal()" class="mt-3 w-full rounded-xl border border-white/10 bg-white/5 py-3 text-xs font-bold text-white transition hover:bg-white/10">Withdraw funds</button>
-                    <p class="mt-3 text-[10px] leading-4 text-slate-400">Instant deposits via Paystack. Minimum withdrawal: ₦1,000 to any Nigerian bank. Practice XP has no cash value.</p>
+                    <p class="mt-3 text-[10px] leading-4 text-slate-400">Instant deposits via Paystack. Only withdrawable cash can be withdrawn; bonus funds unlock through match play. Minimum withdrawal: ₦1,000. Practice XP has no cash value.</p>
                 </div>
 
                 <div class="space-y-3">
@@ -869,19 +833,6 @@
                     </div>
                 </div>
 
-                <!-- KYC Status Box -->
-                <div id="profile-kyc-card" class="bg-cardBg p-4 rounded-2xl border border-white/10 space-y-2.5 text-left">
-                    <div class="flex items-center justify-between">
-                        <div class="flex items-center gap-2">
-                            <i id="profile-kyc-icon" class="fa-solid fa-triangle-exclamation text-amber-400"></i>
-                            <span id="profile-kyc-title" class="text-xs font-bold">Identity Verification (KYC)</span>
-                        </div>
-                        <span id="profile-kyc-badge" class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300">Unverified</span>
-                    </div>
-                    <p id="profile-kyc-desc" class="text-[11px] text-slate-400 leading-4">Verify your BVN or NIN with a live face scan and a matching bank account to unlock cash withdrawals.</p>
-                    <button id="profile-kyc-btn" type="button" onclick="openKycModal('profile')" class="mt-1 w-full rounded-xl bg-cyan-500/15 py-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 transition">Verify BVN</button>
-                </div>
-
                 <button onclick="logoutUser()" class="w-full py-3 bg-red-500/10 hover:bg-red-500/20 text-red-400 rounded-xl font-bold text-sm border border-red-500/20 transition">Log Out</button>
             </div>
 
@@ -941,21 +892,6 @@
                         <button type="button" id="settings-sound-btn" onclick="toggleSettingsSound()" class="w-full rounded-xl border border-white/10 bg-darkBg py-2.5 text-xs font-bold text-slate-200 transition hover:border-cyan-400 flex items-center justify-center gap-2">
                             <i id="settings-sound-icon" class="fa-solid fa-volume-high"></i>
                             <span id="settings-sound-btn-text">Sound Effects: Enabled</span>
-                        </button>
-                    </div>
-
-                    <!-- ID Verification (KYC) -->
-                    <div class="app-row p-4 space-y-2.5">
-                        <div class="flex items-center justify-between">
-                            <div class="flex items-center gap-2 text-emerald-300">
-                                <i class="fa-solid fa-id-card text-sm"></i>
-                                <span class="text-sm font-bold">ID Verification</span>
-                            </div>
-                            <span id="settings-kyc-badge" class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300">Unverified</span>
-                        </div>
-                        <p id="settings-kyc-desc" class="text-[11px] text-slate-400 leading-4">Verify your BVN or NIN with a live face scan and a matching bank account to unlock cash withdrawals.</p>
-                        <button type="button" id="settings-kyc-btn" onclick="openKycModal('settings')" class="w-full rounded-xl bg-cyan-500/15 py-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 transition">
-                            Verify BVN
                         </button>
                     </div>
 
@@ -1417,16 +1353,33 @@
                     <h3 class="font-bold text-base">Deposit Naira (₦)</h3>
                     <button type="button" onclick="closeDepositModal()" class="text-slate-400 hover:text-white" aria-label="Close deposit modal"><i class="fa-solid fa-xmark text-lg"></i></button>
                 </div>
-                <p class="text-xs leading-5 text-slate-400">Instant deposits via Paystack (Debit card, Bank Transfer, USSD). Funds credit directly to your wallet upon verification.</p>
-                <div class="grid grid-cols-3 gap-3">
-                    <button type="button" onclick="setDepositAmount(1000)" data-amount="1000" class="deposit-amount-btn rounded-xl border border-accentGreen bg-accentGreen/15 text-accentGreen py-3 text-sm font-bold transition hover:border-accentGreen hover:text-accentGreen">₦1,000</button>
-                    <button type="button" onclick="setDepositAmount(5000)" data-amount="5000" class="deposit-amount-btn rounded-xl border border-white/10 bg-darkBg py-3 text-sm font-bold transition hover:border-accentGreen hover:text-accentGreen">₦5,000</button>
-                    <button type="button" onclick="setDepositAmount(10000)" data-amount="10000" class="deposit-amount-btn rounded-xl border border-white/10 bg-darkBg py-3 text-sm font-bold transition hover:border-accentGreen hover:text-accentGreen">₦10,000</button>
-                </div>
-                <div>
-                    <label class="block text-xs font-semibold text-slate-300 mb-1">Custom Amount (₦)</label>
-                    <input type="number" id="custom-deposit-input" min="100" step="100" value="1000" oninput="onCustomDepositChange(this.value)" class="w-full bg-darkBg border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-accentGreen transition">
-                </div>
+                <p class="text-xs leading-5 text-slate-400">Instant Paystack deposits. Standard deposits have no playthrough restriction; bonus offers add match-play credit.</p>
+                <section class="space-y-2 rounded-2xl border border-white/10 bg-darkBg/60 p-3">
+                    <div class="flex items-center justify-between gap-2">
+                        <div><h4 class="text-xs font-extrabold text-white">Standard Deposit (No Restrictions)</h4><p class="mt-1 text-[10px] text-slate-400">Custom amount · ₦0 bonus · no playthrough</p></div>
+                        <button type="button" onclick="setDepositAmount(Number(document.getElementById('custom-deposit-input').value) || 1000, 'standard')" class="shrink-0 rounded-lg border border-white/10 px-3 py-2 text-[10px] font-bold text-slate-200">Select</button>
+                    </div>
+                    <label class="block text-[10px] font-semibold text-slate-300">Deposit amount (minimum ₦500)</label>
+                    <input type="number" id="custom-deposit-input" min="500" step="1" value="1000" oninput="onCustomDepositChange(this.value)" class="w-full bg-darkBg border border-white/15 rounded-xl px-4 py-3 text-sm text-white focus:outline-none focus:border-accentGreen transition">
+                </section>
+                <section class="space-y-2">
+                    <h4 class="text-xs font-extrabold text-amber-200">Bonus Deposit Offers · 50% Extra Play Credit</h4>
+                    <div class="grid grid-cols-1 gap-2">
+                        <button type="button" onclick="setDepositAmount(2000, 'starter')" data-bonus-tier="starter" class="deposit-offer-card rounded-xl border border-white/10 bg-darkBg p-3 text-left transition hover:border-accentGreen">
+                            <span class="flex items-center justify-between"><strong class="text-xs text-white">Starter Boost</strong><span class="text-[10px] text-emerald-200">₦2,000 → +₦1,000</span></span>
+                            <span class="mt-1 block text-[10px] text-slate-400">₦3,000 total play balance · ₦6,000 playthrough</span>
+                        </button>
+                        <button type="button" onclick="setDepositAmount(5000, 'pro')" data-bonus-tier="pro" class="deposit-offer-card rounded-xl border border-white/10 bg-darkBg p-3 text-left transition hover:border-accentGreen">
+                            <span class="flex items-center justify-between"><strong class="text-xs text-white">Pro Boost</strong><span class="text-[10px] text-emerald-200">₦5,000 → +₦2,500</span></span>
+                            <span class="mt-1 block text-[10px] text-slate-400">₦7,500 total play balance · ₦15,000 playthrough</span>
+                        </button>
+                        <button type="button" onclick="setDepositAmount(10000, 'vip')" data-bonus-tier="vip" class="deposit-offer-card rounded-xl border border-white/10 bg-darkBg p-3 text-left transition hover:border-accentGreen">
+                            <span class="flex items-center justify-between"><strong class="text-xs text-white">VIP Boost</strong><span class="text-[10px] text-emerald-200">₦10,000 → +₦5,000</span></span>
+                            <span class="mt-1 block text-[10px] text-slate-400">₦15,000 total play balance · ₦30,000 playthrough</span>
+                        </button>
+                    </div>
+                    <p class="text-[10px] leading-4 text-slate-400">Bonus funds are credited instantly for match play and convert to withdrawable cash after 6× bonus playthrough against unique opponents.</p>
+                </section>
                 <button type="button" id="btn-paystack-deposit" onclick="processPaystackDeposit()" class="w-full rounded-xl bg-gradient-to-r from-emerald-400 to-cyan-400 py-3.5 text-sm font-extrabold text-[#08130e] shadow-lg shadow-emerald-500/20 transition hover:brightness-105 flex items-center justify-center gap-2">
                     <i class="fa-solid fa-lock text-xs"></i>
                     <span id="deposit-pay-label">Pay ₦1,000 via Paystack</span>
@@ -1479,128 +1432,6 @@
             </div>
         </div>
 
-        <!-- KYC IDENTITY VERIFICATION MODAL -->
-        <div id="kyc-modal" class="absolute inset-0 bg-darkBg/90 backdrop-blur-md z-[70] flex items-end justify-center hidden">
-            <div class="bg-cardBg w-full p-5 sm:p-6 rounded-t-[32px] border-t border-white/10 space-y-4 max-h-[92vh] overflow-y-auto no-scrollbar">
-                <div class="flex justify-between items-center">
-                    <div class="flex items-center gap-2 text-cyan-300 font-bold">
-                        <i class="fa-solid fa-id-card text-lg"></i>
-                        <h3 class="text-base font-extrabold text-white">Biometric Identity Verification</h3>
-                    </div>
-                    <button type="button" onclick="closeKycModal()" class="text-slate-400 hover:text-white" aria-label="Close KYC modal"><i class="fa-solid fa-xmark text-lg"></i></button>
-                </div>
-
-                <p id="kyc-modal-subtitle" class="text-xs leading-5 text-slate-300">
-                    Complete the identity, bank, and live face checks to verify your account for withdrawals.
-                </p>
-
-                <!-- Verified View (if already verified) -->
-                <div id="kyc-verified-view" class="hidden rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-4 space-y-2">
-                    <div class="flex items-center gap-2 text-emerald-300 font-bold text-sm">
-                        <i class="fa-solid fa-circle-check"></i>
-                        <span>Biometric Identity Verified</span>
-                    </div>
-                    <p id="kyc-verified-details" class="text-xs text-slate-300"></p>
-                    <p class="text-[10px] text-slate-400">Your BVN/NIN and live face were verified. Withdrawals are enabled only when the linked bank account name also matches.</p>
-                    <button type="button" onclick="editKycPayoutAccount()" class="w-full rounded-xl border border-white/10 bg-white/5 py-2.5 text-xs font-bold text-slate-200 hover:bg-white/10 transition">UPDATE PAYOUT BANK ACCOUNT</button>
-                </div>
-
-                <div id="kyc-form" class="rounded-2xl border border-white/10 bg-black/25 p-3 sm:p-4 space-y-3">
-                    <section class="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 space-y-3" aria-labelledby="kyc-identity-heading">
-                        <div class="flex items-center gap-2.5">
-                            <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-cyan-400/15 text-[11px] font-extrabold text-cyan-200">1</span>
-                            <div>
-                                <h4 id="kyc-identity-heading" class="text-xs font-bold text-white">Identity details</h4>
-                                <p class="text-[10px] text-slate-400">Enter your details exactly as registered.</p>
-                            </div>
-                        </div>
-                        <div class="space-y-1.5">
-                            <label for="kyc-id-type" class="block text-[11px] font-semibold text-slate-300">Government ID</label>
-                            <select id="kyc-id-type" onchange="updateKycIdNumberPrompt()" class="auth-input w-full border px-3.5 py-3 text-sm text-white focus:outline-none transition">
-                                <option value="BVN">Bank Verification Number (BVN)</option>
-                                <option value="NIN">National Identification Number (NIN)</option>
-                            </select>
-                        </div>
-                        <div class="space-y-1.5">
-                            <label id="kyc-id-number-label" for="kyc-id-number" class="block text-[11px] font-semibold text-slate-300">11-digit BVN</label>
-                            <input id="kyc-id-number" type="text" maxlength="11" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="11-digit BVN" class="auth-input w-full border px-3.5 py-3 text-sm text-white font-mono focus:outline-none transition">
-                        </div>
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div class="space-y-1.5">
-                                <label for="kyc-first-name" class="block text-[11px] font-semibold text-slate-300">First name</label>
-                                <input id="kyc-first-name" type="text" maxlength="100" autocomplete="given-name" placeholder="First name" class="auth-input w-full border px-3.5 py-3 text-sm text-white focus:outline-none transition">
-                            </div>
-                            <div class="space-y-1.5">
-                                <label for="kyc-last-name" class="block text-[11px] font-semibold text-slate-300">Last name</label>
-                                <input id="kyc-last-name" type="text" maxlength="100" autocomplete="family-name" placeholder="Last name" class="auth-input w-full border px-3.5 py-3 text-sm text-white focus:outline-none transition">
-                            </div>
-                        </div>
-                        <p class="text-[10px] leading-4 text-slate-500">Your ID number is sent securely to Smile ID for this check and is not saved in OddZone.</p>
-                    </section>
-
-                    <section class="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 space-y-3" aria-labelledby="kyc-bank-heading">
-                        <div class="flex items-center gap-2.5">
-                            <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-cyan-400/15 text-[11px] font-extrabold text-cyan-200">2</span>
-                            <div>
-                                <h4 id="kyc-bank-heading" class="text-xs font-bold text-white">Bank account for withdrawals</h4>
-                                <p class="text-[10px] text-slate-400">The account holder must match your verified ID name.</p>
-                            </div>
-                        </div>
-                        <div class="space-y-1.5">
-                            <label for="kyc-bank-select" class="block text-[11px] font-semibold text-slate-300">Bank</label>
-                            <select id="kyc-bank-select" onchange="resolveKycAccountName()" class="auth-input w-full border px-3.5 py-3 text-sm text-white focus:outline-none transition">
-                                <option value="">Loading Nigerian banks…</option>
-                            </select>
-                        </div>
-                        <div class="space-y-1.5">
-                            <label for="kyc-account-input" class="block text-[11px] font-semibold text-slate-300">10-digit account number</label>
-                            <input id="kyc-account-input" type="text" maxlength="10" inputmode="numeric" autocomplete="off" placeholder="Enter your account number" oninput="resolveKycAccountName()" class="auth-input w-full border px-3.5 py-3 text-sm text-white font-mono focus:outline-none transition">
-                        </div>
-                        <div id="kyc-account-card" class="hidden rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3">
-                            <p class="text-[10px] font-bold uppercase text-emerald-300">Bank account holder</p>
-                            <p id="kyc-card-acc-name" class="mt-1 text-xs font-bold text-white"></p>
-                            <p id="kyc-card-acc-bank" class="text-[10px] text-emerald-100/80"></p>
-                        </div>
-                        <p id="kyc-account-resolved-name" class="min-h-4 text-[11px]"></p>
-                    </section>
-
-                    <section class="rounded-xl border border-white/10 bg-white/[0.03] p-3.5 space-y-3" aria-labelledby="kyc-face-heading">
-                        <div class="flex items-center gap-2.5">
-                            <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-cyan-400/15 text-[11px] font-extrabold text-cyan-200">3</span>
-                            <div>
-                                <h4 id="kyc-face-heading" class="text-xs font-bold text-white">Live face verification</h4>
-                                <p class="text-[10px] text-slate-400">Smile ID will capture a live selfie and liveness check.</p>
-                            </div>
-                        </div>
-                        <label class="flex items-start gap-2 rounded-lg border border-white/10 bg-black/20 p-3 text-[10px] leading-4 text-slate-300">
-                            <input id="kyc-data-consent" type="checkbox" class="mt-0.5 accent-cyan-400">
-                            <span>I confirm these details are mine and consent to sending my BVN/NIN and name to Smile ID for identity verification and matching the verified name to my linked bank account.</span>
-                        </label>
-                    </section>
-                    <div id="kyc-biometric-instructions" class="flex items-start gap-2 rounded-xl border border-cyan-400/20 bg-cyan-400/5 p-3 text-[10px] leading-4 text-slate-300">
-                        <i class="fa-solid fa-shield-halved text-cyan-300 mt-0.5"></i>
-                        <span>After you continue, Smile ID opens its secure camera flow. Your live face is checked against the official ID record; the verification is not complete until Smile ID returns a clear result and the bank name matches.</span>
-                    </div>
-                    <p id="kyc-biometric-disclaimer" class="text-[10px] text-slate-500">You may be asked for additional information required by the selected ID authority.</p>
-                    <button type="button" id="btn-submit-kyc" onclick="startBiometricKyc()" class="w-full rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-500 py-3.5 text-sm font-extrabold text-[#08130e] shadow-lg shadow-emerald-500/20 transition hover:brightness-105 flex items-center justify-center gap-2">
-                        <i class="fa-solid fa-shield-halved text-xs"></i>
-                        <span>VERIFY IDENTITY AND FACE</span>
-                    </button>
-                </div>
-
-                <p id="kyc-status-msg" class="min-h-4 text-center text-xs text-rose-300"></p>
-            </div>
-        </div>
-
-        <div id="kyc-verification-loading" class="hidden" role="status" aria-live="polite" aria-label="Verification in progress">
-            <div class="kyc-loader-card">
-                <div class="kyc-loader-badge" aria-hidden="true">
-                    <div class="kyc-loader-hex"><span>OZ</span></div>
-                </div>
-                <p class="kyc-loader-title">Verifying...</p>
-                <p id="kyc-loader-detail" class="kyc-loader-detail">Checking your bank account name.</p>
-            </div>
-        </div>
 
     </div>
 
@@ -1627,7 +1458,7 @@
                         <li><strong>1v1 Stake Challenges:</strong> Stake Naira (₦100 – ₦5,000) on your favorite games. Play a 2-minute match and submit your best score.</li>
                         <li><strong>Matchmaking:</strong> The platform matches you with an opponent who played at the same stake. The player with the highest score wins the pool (less 10% platform fee).</li>
                         <li><strong>Instant Deposits & Fast Payouts:</strong> Deposit seamlessly via Paystack. Withdraw directly to any verified Nigerian bank account.</li>
-                        <li><strong>CBN Compliance & KYC:</strong> Strict Central Bank of Nigeria (CBN) NUBAN check digit algorithms and BVN/NIN identity resolution protect fair play and prevent fraud.</li>
+                        <li><strong>Account Safety:</strong> Bank account details are resolved securely through Paystack when you request a withdrawal.</li>
                     </ul>
                 </div>
                 <button type="button" onclick="closeAboutModal()" class="w-full py-3.5 bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl text-xs transition">Got It</button>
@@ -1648,9 +1479,9 @@
                     <p class="text-slate-400 text-[11px]">Last Updated: September 2026</p>
                     <p>At OddZone, your privacy and data security are our top priorities. This Privacy Policy details how we handle your personal and financial information.</p>
                     <h4 class="font-bold text-white text-sm pt-1">1. Information We Collect:</h4>
-                    <p>We collect your email address, chosen username, and gameplay scores. For cash withdrawals, we collect your bank name, account number, and legal name verified via BVN/NIN.</p>
-                    <h4 class="font-bold text-white text-sm pt-1">2. ID & Banking Security:</h4>
-                    <p>All BVN and NIN identifiers are masked and never stored in plain text. Bank lookups are performed directly through licensed CBN-regulated payment partners (Paystack).</p>
+                    <p>We collect your email address, chosen username, and gameplay scores. For cash withdrawals, we collect your bank name, account number, and the account name returned by Paystack account resolution.</p>
+                    <h4 class="font-bold text-white text-sm pt-1">2. Banking Security:</h4>
+                    <p>Bank account lookups are performed through Paystack. We do not request government ID numbers for onboarding or withdrawals.</p>
                     <h4 class="font-bold text-white text-sm pt-1">3. Data Sharing:</h4>
                     <p>We do not sell, rent, or trade your personal information to third parties. Information is strictly used for platform authentication, match settlement, and statutory compliance.</p>
                 </div>
@@ -1691,7 +1522,7 @@
                 </div>
                 <h3 class="text-base font-extrabold text-white">Delete Account?</h3>
                 <p class="text-xs text-slate-300 leading-5">
-                    This action is permanent and cannot be undone. All your game scores, verification details, and local progress will be completely erased.
+                    This action is permanent and cannot be undone. Your game scores and local progress will be completely erased.
                 </p>
                 <div class="flex flex-col gap-2.5 pt-2">
                     <button type="button" onclick="confirmDeleteAccount()" class="w-full py-3 bg-red-600 hover:bg-red-700 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 shadow-lg shadow-red-600/25">
@@ -1782,7 +1613,7 @@
 
                 <div class="p-3.5 rounded-xl border border-white/10 bg-white/5 space-y-1">
                     <p class="text-[11px] font-bold text-slate-300 flex items-center gap-1.5"><i class="fa-solid fa-shield-check text-cyan-400"></i> Account Safety Guarantee</p>
-                    <p class="text-[10px] text-slate-400">OddZone staff will NEVER ask for your BVN, password, or bank PIN. Always verify contact channels.</p>
+                    <p class="text-[10px] text-slate-400">OddZone staff will NEVER ask for your password or bank PIN. Always verify contact channels.</p>
                 </div>
 
                 <button type="button" onclick="closeSupportModal()" class="w-full py-3 bg-white/10 hover:bg-white/15 text-white font-bold rounded-xl text-xs transition">Close</button>

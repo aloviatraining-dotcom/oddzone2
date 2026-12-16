@@ -415,11 +415,8 @@ enabled = true
 # and column/key alignment. Set to "null" to emit raw, unformatted SQL.
 # format_options = "{\"keywordCase\":\"upper\",\"indent\":2,\"maxWidth\":180,\"commaStyle\":\"trailing\"}"
 
-# verify-identity must stay callable without a gateway JWT check:
-#   * the Smile ID webhook (?action=smile_webhook) is HMAC-signed, not bearer-auth;
-#   * supabase-js sends `Authorization: Bearer <JWT>` to functions.invoke(), and a
-#     JWT minted by Smile ID is not ours to validate at the gateway.
-# The function is therefore its own auth boundary: every user-facing action calls
-# auth.getUser(token) and uses that id, never a user_id from the request body.
-[functions.verify-identity]
+[functions.bank-verification]
+verify_jwt = true
+
+[functions.paystack-webhook]
 verify_jwt = false

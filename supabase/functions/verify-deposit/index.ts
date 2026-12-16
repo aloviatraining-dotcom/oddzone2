@@ -66,7 +66,7 @@ serve(async (req: Request) => {
     }
     const userId = userData.user.id;
 
-    const { reference, amount } = await req.json();
+    const { reference, amount, bonus_tier: requestedBonusTier } = await req.json();
     if (!reference) {
       return json({ error: "reference is required" }, 400);
     }
@@ -89,9 +89,13 @@ serve(async (req: Request) => {
     }
 
     const txn = verifyData.data;
+    const bonusTier = String(txn.metadata?.bonus_tier || "standard");
 
     if (String(txn.metadata?.user_id ?? "") !== userId) {
       return json({ error: "This payment does not belong to the signed-in account." }, 403);
+    }
+    if (requestedBonusTier != null && String(requestedBonusTier) !== bonusTier) {
+      return json({ error: "The selected bonus offer does not match the confirmed payment." }, 400);
     }
 
     // Only credit what Paystack actually received, in naira.
@@ -114,7 +118,7 @@ serve(async (req: Request) => {
     const service = createClient(supabaseUrl, serviceKey);
     const { data: existing, error: existingErr } = await service
       .from("transactions")
-      .select("id, user_id")
+      .select("id, user_id, amount, bonus_amount, bonus_tier")
       .eq("reference", reference)
       .maybeSingle();
 
@@ -126,13 +130,18 @@ serve(async (req: Request) => {
       if (existing.user_id !== userId) {
         return json({ error: "This payment was already credited to another account." }, 409);
       }
+      if (Number(existing.amount) !== paidNaira || String(existing.bonus_tier || "standard") !== bonusTier) {
+        return json({ error: "This payment reference was credited with different payment details." }, 409);
+      }
       // A retry of an already-credited reference is a success, not an error:
       // the money is in the wallet, which is exactly what the client asked for.
       // Answering 409 here made the app report a failure for a deposit that
       // had in fact gone through.
       return json({
         success: true,
-        credited: paidNaira,
+        credited: Number(existing.amount),
+        bonus_credited: Number(existing.bonus_amount || 0),
+        bonus_tier: existing.bonus_tier || "standard",
         already_credited: true,
         reference,
       });
@@ -144,6 +153,7 @@ serve(async (req: Request) => {
       p_user_id: userId,
       p_amount: paidNaira,
       p_reference: reference,
+      p_bonus_tier: bonusTier,
     });
 
     if (creditErr) {

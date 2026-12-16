@@ -209,6 +209,11 @@
 
         let currentAuthMode = 'login';
         let userWalletBalance = 0;
+        let userWalletCashBalance = 0;
+        let userWalletBonusBalance = 0;
+        let userBonusWagerProgress = 0;
+        let userBonusWagerTarget = 0;
+        let selectedDepositTier = 'standard';
         let activeUser = { name: "Player_One", email: "player@oddzone.ng" };
         let supabaseAuthClient = null;
         let selectedGameId = '';
@@ -1200,8 +1205,10 @@
                 photo: user.photo || metadata.avatar_url || null,
                 isGuest: Boolean(user.isGuest),
                 walletBalance: walletBalance ?? user.walletBalance ?? 0,
-                isVerified: Boolean(user.isVerified),
-                kyc: user.kyc || null
+                cashBalance: user.cashBalance ?? walletBalance ?? user.walletBalance ?? 0,
+                bonusBalance: user.bonusBalance || 0,
+                bonusWagerProgress: user.bonusWagerProgress || 0,
+                bonusWagerTarget: user.bonusWagerTarget || 0
             });
         }
 
@@ -1216,8 +1223,10 @@
                 practiceLeaderboardCache.clear();
             }
             let walletBalance = 0;
-            let isVerified = false;
-            let kyc = null;
+            let cashBalance = 0;
+            let bonusBalance = 0;
+            let bonusWagerProgress = 0;
+            let bonusWagerTarget = 0;
             let localUser = null;
 
             const client = getSupabaseAuthClient();
@@ -1231,29 +1240,22 @@
 
                     if (profile) {
                         walletBalance = Number(profile.wallet_balance || 0);
+                        cashBalance = Number(profile.cash_balance ?? walletBalance);
+                        bonusBalance = Number(profile.bonus_balance || 0);
+                        bonusWagerProgress = Number(profile.bonus_wager_progress || 0);
+                        bonusWagerTarget = Number(profile.bonus_wager_target || 0);
                         serverPracticeXp = Number(profile.practice_xp || 0);
                         serverPracticeXpClaimedOn = profile.practice_xp_claimed_on || null;
-                        isVerified = Boolean(profile.is_verified);
-                        if (isVerified) {
-                            kyc = {
-                                type: profile.kyc_type || 'bvn',
-                                idMasked: profile.kyc_id_masked || '***',
-                                name: profile.verified_legal_name || username,
-                                legalName: profile.verified_legal_name || '',
-                                legalNameVerifiedAt: profile.legal_name_verified_at || '',
-                                bankCode: profile.bank_code || '',
-                                bankName: profile.bank_name || '',
-                                accountNumber: profile.account_number || ''
-                            };
-                        }
                         showAuthenticatedApp({
                             id: user.id,
                             name: profile.username || username,
                             email,
                             photo: profile.avatar_url || null,
                             isGuest: false,
-                            isVerified,
-                            kyc
+                            cashBalance,
+                            bonusBalance,
+                            bonusWagerProgress,
+                            bonusWagerTarget
                         }, walletBalance);
                         return;
                     } else {
@@ -1265,6 +1267,7 @@
                         });
                         if (ensureError) throw ensureError;
                         walletBalance = Number(ensuredBalance || 0);
+                        cashBalance = walletBalance;
                         serverPracticeXp = 0;
                         serverPracticeXpClaimedOn = null;
                         showAuthenticatedApp({
@@ -1272,8 +1275,10 @@
                             name: username,
                             email,
                             isGuest: false,
-                            isVerified,
-                            kyc
+                            cashBalance,
+                            bonusBalance,
+                            bonusWagerProgress,
+                            bonusWagerTarget
                         }, walletBalance);
                         return;
                     }
@@ -1287,8 +1292,10 @@
                 const users = readUsers();
                 localUser = users.find(u => u.email.toLowerCase() === email) || null;
                 walletBalance = localUser?.walletBalance ?? walletBalance;
-                isVerified = Boolean(localUser?.isVerified ?? isVerified);
-                kyc = localUser?.kyc ?? kyc;
+                cashBalance = Number(localUser?.cashBalance ?? walletBalance);
+                bonusBalance = Number(localUser?.bonusBalance || 0);
+                bonusWagerProgress = Number(localUser?.bonusWagerProgress || 0);
+                bonusWagerTarget = Number(localUser?.bonusWagerTarget || 0);
             }
 
             showAuthenticatedApp({
@@ -1297,16 +1304,20 @@
                 email,
                 photo: localUser?.photo || null,
                 isGuest: false,
-                isVerified,
-                kyc
+                cashBalance,
+                bonusBalance,
+                bonusWagerProgress,
+                bonusWagerTarget
             }, walletBalance);
         }
 
         function enterApp(user) {
             saveCurrentUserSession(user);
             userWalletBalance = Number(user.walletBalance || 0);
-            activeUser.isVerified = Boolean(user.isVerified);
-            activeUser.kyc = user.kyc || null;
+            userWalletCashBalance = Number(user.cashBalance ?? userWalletBalance);
+            userWalletBonusBalance = Number(user.bonusBalance || 0);
+            userBonusWagerProgress = Number(user.bonusWagerProgress || 0);
+            userBonusWagerTarget = Number(user.bonusWagerTarget || 0);
             document.getElementById('greeting-username').innerText = activeUser.name;
             document.getElementById('profile-name').innerText = activeUser.name;
             document.getElementById('profile-email').innerText = activeUser.email;
@@ -1316,20 +1327,13 @@
             updateUserAvatarsUI();
             const statusLabel = document.getElementById('account-status-label');
             if (statusLabel) {
-                if (activeUser.isGuest) {
-                    statusLabel.textContent = 'Guest account';
-                } else if (activeUser.isVerified) {
-                    statusLabel.textContent = 'Verified · Real account';
-                } else {
-                    statusLabel.textContent = 'Real account (Unverified)';
-                }
+                statusLabel.textContent = activeUser.isGuest ? 'Guest account' : 'Real account';
             }
             document.getElementById('view-welcome')?.classList.add('hidden');
             document.getElementById('view-auth').classList.add('hidden');
             document.getElementById('top-nav-bar').classList.remove('hidden');
             document.getElementById('bottom-nav').classList.remove('hidden');
             updateWalletDisplay();
-            updateKycUI();
             switchTab('home');
             renderDashboardScores();
             renderActiveChallenges();
@@ -1349,7 +1353,6 @@
 
         function showAuthScreen() {
             document.getElementById('settings-modal')?.classList.add('hidden');
-            document.getElementById('kyc-modal')?.classList.add('hidden');
             if (poolTurnNotificationsChannel) {
                 const client = getSupabaseAuthClient();
                 if (client) {
@@ -1359,10 +1362,14 @@
                 }
                 poolTurnNotificationsChannel = null;
             }
-            activeUser = { name: 'Player_One', email: 'player@oddzone.local', isGuest: true, isVerified: false, kyc: null };
+            activeUser = { name: 'Player_One', email: 'player@oddzone.local', isGuest: true };
             remoteDuelNotifications = [];
             updateNotificationBadge();
             userWalletBalance = 0;
+            userWalletCashBalance = 0;
+            userWalletBonusBalance = 0;
+            userBonusWagerProgress = 0;
+            userBonusWagerTarget = 0;
             serverPracticeXp = null;
             serverPracticeXpClaimedOn = null;
             serverPracticeScores = null;
@@ -1447,8 +1454,11 @@
                 email,
                 photo: user.photo || getProfilePhoto({ id: user.id || null, email }),
                 isGuest: Boolean(user.isGuest) || email.endsWith('@guest.oddzone.local'),
-                isVerified: Boolean(user.isVerified),
-                kyc: user.kyc || null
+                walletBalance: Number(user.walletBalance || 0),
+                cashBalance: Number(user.cashBalance ?? user.walletBalance ?? 0),
+                bonusBalance: Number(user.bonusBalance || 0),
+                bonusWagerProgress: Number(user.bonusWagerProgress || 0),
+                bonusWagerTarget: Number(user.bonusWagerTarget || 0)
             };
             localStorage.setItem(STORAGE_KEYS.currentUser, JSON.stringify(activeUser));
             const navName = document.getElementById('nav-greeting-name');
@@ -1627,7 +1637,6 @@
                 email: signup.email,
                 passwordHash: signup.passwordHash,
                 walletBalance: 0,
-                isVerified: false,
                 emailVerified: true,
                 createdAt: new Date().toISOString(),
                 updatedAt: new Date().toISOString()
@@ -1978,7 +1987,7 @@
 
         function openDepositModal() {
             document.getElementById('deposit-modal').classList.remove('hidden');
-            setDepositAmount(1000);
+            setDepositAmount(1000, 'standard');
             updatePendingDepositUI();
         }
         function closeDepositModal() {
@@ -1986,24 +1995,26 @@
             const msgEl = document.getElementById('deposit-status-msg');
             if (msgEl) msgEl.textContent = '';
         }
-        function setDepositAmount(amount) {
+        function setDepositAmount(amount, tier = 'standard') {
+            selectedDepositTier = tier;
             const input = document.getElementById('custom-deposit-input');
             if (input) input.value = amount;
-            // Update active button state
-            document.querySelectorAll('.deposit-amount-btn').forEach(btn => {
-                const isActive = Number(btn.dataset.amount) === Number(amount);
-                btn.classList.toggle('border-accentGreen', isActive);
-                btn.classList.toggle('text-accentGreen', isActive);
-                btn.classList.toggle('border-white/10', !isActive);
+            document.querySelectorAll('.deposit-offer-card').forEach(card => {
+                const isActive = card.dataset.bonusTier === tier;
+                card.classList.toggle('border-accentGreen', isActive);
+                card.classList.toggle('bg-accentGreen/10', isActive);
+                card.classList.toggle('border-white/10', !isActive);
             });
             const label = document.getElementById('deposit-pay-label');
             if (label) label.textContent = `Pay ₦${Number(amount).toLocaleString()} via Paystack`;
+            updatePendingDepositUI();
         }
         function onCustomDepositChange(value) {
             const amount = Number(value) || 0;
-            document.querySelectorAll('.deposit-amount-btn').forEach(btn => {
-                btn.classList.remove('border-accentGreen', 'text-accentGreen');
-                btn.classList.add('border-white/10');
+            selectedDepositTier = 'standard';
+            document.querySelectorAll('.deposit-offer-card').forEach(card => {
+                card.classList.remove('border-accentGreen', 'bg-accentGreen/10');
+                card.classList.add('border-white/10');
             });
             const label = document.getElementById('deposit-pay-label');
             if (label) label.textContent = amount > 0 ? `Pay ₦${amount.toLocaleString()} via Paystack` : 'Pay via Paystack';
@@ -2012,7 +2023,7 @@
 
         // Ask the server to confirm a Paystack payment and credit the wallet.
         //
-        // Resolves with the naira amount that was actually credited, or throws
+        // Resolves with the server-confirmed cash and bonus credit, or throws
         // with a message safe to show the player. The balance is never changed
         // here — only verify-deposit (which checks the funds against Paystack)
         // is allowed to move money.
@@ -2043,7 +2054,7 @@
             }
         }
 
-        async function verifyDepositWithServer(reference, expectedAmount) {
+        async function verifyDepositWithServer(reference, expectedAmount, expectedBonusTier = 'standard') {
             const client = getSupabaseAuthClient();
             if (!client) {
                 throw depositVerifyError('Could not reach the server. Check your connection and try again.', 'config');
@@ -2071,7 +2082,11 @@
                     'Authorization': `Bearer ${token}`,
                     'apikey': anonKey
                 },
-                body: JSON.stringify({ reference, amount: expectedAmount })
+                body: JSON.stringify({
+                    reference,
+                    amount: expectedAmount,
+                    bonus_tier: expectedBonusTier
+                })
             };
 
             // A dropped connection is worth one automatic retry: the reference
@@ -2138,7 +2153,15 @@
             if (!Number.isFinite(credited) || credited <= 0) {
                 throw depositVerifyError('The server did not report a credited amount. Your balance is unchanged.', 'bad_response', response.status);
             }
-            return credited;
+            const bonus = Number(body.bonus_credited || 0);
+            if (!Number.isFinite(bonus) || bonus < 0) {
+                throw depositVerifyError('The server returned an invalid bonus amount.', 'bad_response', response.status);
+            }
+            return {
+                credited,
+                bonus,
+                bonusTier: String(body.bonus_tier || 'standard')
+            };
         }
 
         function pendingDepositStorageKey() {
@@ -2161,11 +2184,15 @@
             }
         }
 
-        function savePendingDeposit(reference, amount) {
+        function savePendingDeposit(reference, amount, bonusTier = 'standard') {
             const key = pendingDepositStorageKey();
             if (!key) return;
             try {
-                localStorage.setItem(key, JSON.stringify({ reference, amount: amount == null ? null : Number(amount) }));
+                localStorage.setItem(key, JSON.stringify({
+                    reference,
+                    amount: amount == null ? null : Number(amount),
+                    bonusTier
+                }));
             } catch (error) {
                 console.warn('[OddZone] Could not save pending deposit:', error);
             }
@@ -2206,22 +2233,31 @@
             setDepositStatus(`Checking payment ${pending.reference}…`);
             try {
                 const expectedAmount = pending.amount == null ? null : Number(pending.amount);
-                const credited = await verifyDepositWithServer(pending.reference, expectedAmount);
+                const credited = await verifyDepositWithServer(
+                    pending.reference,
+                    expectedAmount,
+                    pending.bonusTier || 'standard'
+                );
                 clearPendingDeposit();
                 updatePendingDepositUI();
-                refreshWalletFromServer();
+                await refreshWalletFromServer();
                 const transactions = JSON.parse(localStorage.getItem(STORAGE_KEYS.transactions) || '[]');
                 if (!transactions.some(transaction => transaction.reference === pending.reference)) {
                     transactions.unshift({
                         title: 'Deposit via Paystack',
                         type: 'deposit',
-                        amount: credited,
-                        detail: new Date().toLocaleString(),
+                        amount: credited.credited,
+                        detail: credited.bonus
+                            ? `+₦${credited.bonus.toLocaleString()} ${credited.bonusTier} bonus · ${new Date().toLocaleString()}`
+                            : new Date().toLocaleString(),
                         reference: pending.reference
                     });
                     localStorage.setItem(STORAGE_KEYS.transactions, JSON.stringify(transactions.slice(0, 100)));
                 }
-                setDepositStatus(`₦${credited.toLocaleString()} deposit confirmed.`);
+                setDepositStatus(
+                    `₦${credited.credited.toLocaleString()} deposited`
+                    + (credited.bonus ? ` + ₦${credited.bonus.toLocaleString()} bonus credited for match play.` : ' confirmed.')
+                );
                 setTimeout(() => closeDepositModal(), 2000);
             } catch (err) {
                 console.warn('[OddZone] Deposit verification failed:', err?.code || '', err?.status || '', err);
@@ -2246,8 +2282,13 @@
             function setDepMsg(text, isErr) {
                 if (msgEl) { msgEl.textContent = text; msgEl.style.color = isErr ? '#f87171' : '#86efac'; }
             }
-            if (!amountNaira || amountNaira < 100) {
-                setDepMsg('Minimum deposit is ₦100.', true); return;
+            if (!Number.isSafeInteger(amountNaira) || amountNaira < 500 || amountNaira > 10000000) {
+                setDepMsg('Enter a whole-naira deposit between ₦500 and ₦10,000,000.', true); return;
+            }
+            const bonusOffers = { starter: 2000, pro: 5000, vip: 10000 };
+            const bonusTier = selectedDepositTier || 'standard';
+            if (bonusTier !== 'standard' && bonusOffers[bonusTier] !== amountNaira) {
+                setDepMsg('Choose the exact deposit amount shown on the selected bonus offer.', true); return;
             }
             if (activeUser.isGuest) {
                 setDepMsg('Log in to deposit real money.', true); return;
@@ -2262,7 +2303,11 @@
                 amount: Math.round(amountNaira) * 100, // kobo
                 currency: 'NGN',
                 ref,
-                metadata: { user_id: activeUser.id || '', custom_fields: [{ display_name: 'Username', variable_name: 'username', value: activeUser.name }] },
+                metadata: {
+                    user_id: activeUser.id || '',
+                    bonus_tier: bonusTier,
+                    custom_fields: [{ display_name: 'Username', variable_name: 'username', value: activeUser.name }]
+                },
                 callback(response) {
                     setDepMsg('Payment received. Verifying with Paystack…');
 
@@ -2272,7 +2317,7 @@
                     // credited right here from `amountNaira`, a value the
                     // player fully controls — opening DevTools and firing this
                     // callback minted any balance they liked.
-                    savePendingDeposit(response.reference, amountNaira);
+                    savePendingDeposit(response.reference, amountNaira, bonusTier);
                     updatePendingDepositUI();
                     retryPendingDepositConfirmation();
                 },
@@ -2290,12 +2335,38 @@
             if (largeBal) largeBal.innerText = `₦${userWalletBalance.toLocaleString()}`;
             const homeBalance = document.getElementById('wallet-home-balance');
             if (homeBalance) homeBalance.innerText = `₦${userWalletBalance.toLocaleString()}`;
+            const homeCash = document.getElementById('wallet-home-cash');
+            if (homeCash) homeCash.textContent = `₦${userWalletCashBalance.toLocaleString()}`;
+            const homeBonus = document.getElementById('wallet-home-bonus');
+            if (homeBonus) homeBonus.textContent = `₦${userWalletBonusBalance.toLocaleString()}`;
+            const cashBalance = document.getElementById('wallet-cash-balance');
+            if (cashBalance) cashBalance.textContent = `₦${userWalletCashBalance.toLocaleString()}`;
+            const bonusBalance = document.getElementById('wallet-bonus-balance');
+            if (bonusBalance) bonusBalance.textContent = `₦${userWalletBonusBalance.toLocaleString()}`;
+            const progressWrap = document.getElementById('bonus-progress-wrap');
+            const progressText = document.getElementById('bonus-progress-text');
+            const progressBar = document.getElementById('bonus-progress-bar');
+            const hasBonusProgress = userWalletBonusBalance > 0 || userBonusWagerTarget > 0;
+            if (progressWrap) progressWrap.classList.toggle('hidden', !hasBonusProgress);
+            if (progressText) {
+                progressText.textContent = `Bonus Unlock Progress: ₦${userBonusWagerProgress.toLocaleString()} / ₦${userBonusWagerTarget.toLocaleString()} played (Against unique opponents)`;
+            }
+            if (progressBar) {
+                const percent = userBonusWagerTarget > 0
+                    ? Math.min(100, userBonusWagerProgress / userBonusWagerTarget * 100)
+                    : 0;
+                progressBar.style.width = `${percent}%`;
+            }
             localStorage.setItem(STORAGE_KEYS.walletBalance, String(userWalletBalance));
             if (activeUser?.email) {
                 const users = readUsers();
                 const userIndex = users.findIndex(user => user.email.toLowerCase() === activeUser.email.toLowerCase());
                 if (userIndex >= 0) {
                     users[userIndex].walletBalance = userWalletBalance;
+                    users[userIndex].cashBalance = userWalletCashBalance;
+                    users[userIndex].bonusBalance = userWalletBonusBalance;
+                    users[userIndex].bonusWagerProgress = userBonusWagerProgress;
+                    users[userIndex].bonusWagerTarget = userBonusWagerTarget;
                     writeUsers(users);
                 }
             }
@@ -2317,13 +2388,18 @@
                 return userWalletBalance;
             }
             try {
-                const { data, error } = await client.rpc('wallet_balance');
+                const { data, error } = await client
+                    .from('profiles')
+                    .select('wallet_balance,cash_balance,bonus_balance,bonus_wager_progress,bonus_wager_target')
+                    .eq('id', activeUser.id)
+                    .single();
                 if (error) throw error;
-                const serverBalance = Number(data);
-                if (Number.isFinite(serverBalance)) {
-                    userWalletBalance = serverBalance;
-                    updateWalletDisplay();
-                }
+                userWalletBalance = Number(data.wallet_balance || 0);
+                userWalletCashBalance = Number(data.cash_balance ?? userWalletBalance);
+                userWalletBonusBalance = Number(data.bonus_balance || 0);
+                userBonusWagerProgress = Number(data.bonus_wager_progress || 0);
+                userBonusWagerTarget = Number(data.bonus_wager_target || 0);
+                updateWalletDisplay();
             } catch (e) {
                 // Keep the current value rather than flashing a wrong one.
                 console.warn('Could not refresh wallet from server:', e);
@@ -2331,299 +2407,59 @@
             return userWalletBalance;
         }
 
-        let kycTriggerOrigin = 'profile';
-        let payoutEditOnly = false;
-
-        function updateKycUI() {
-            const badge = document.getElementById('profile-kyc-badge');
-            const icon = document.getElementById('profile-kyc-icon');
-            const desc = document.getElementById('profile-kyc-desc');
-            const btn = document.getElementById('profile-kyc-btn');
-            const statusLabel = document.getElementById('account-status-label');
-
-            const isVerified = Boolean(activeUser?.isVerified);
-            const hasVerifiedLegalName = Boolean(
-                activeUser?.kyc?.legalName && activeUser?.kyc?.legalNameVerifiedAt
-            );
-            if (isVerified) {
-                if (badge) {
-                    badge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300';
-                    badge.textContent = 'Verified ✅';
-                }
-                if (icon) {
-                    icon.className = 'fa-solid fa-circle-check text-accentGreen';
-                }
-                if (desc) {
-                    const idLabel = activeUser.kyc?.type ? activeUser.kyc.type.toUpperCase() : 'BVN';
-                    const masked = activeUser.kyc?.idMasked || '***';
-                    desc.textContent = hasVerifiedLegalName
-                        ? `Smile ID confirmed your identity and legal name (${masked}).`
-                        : `Identity is verified (${masked}), but a provider-verified legal name is needed before withdrawals. Refresh verification details.`;
-                }
-                if (btn) {
-                    btn.textContent = hasVerifiedLegalName ? 'View Identity Details' : 'Refresh Verification Details';
-                    btn.className = 'mt-1 w-full rounded-xl border border-white/10 bg-white/5 py-2.5 text-xs font-bold text-slate-300 hover:bg-white/10 transition';
-                }
-                if (statusLabel && !activeUser.isGuest) {
-                    statusLabel.textContent = 'Verified · Real account';
-                }
-            } else {
-                if (badge) {
-                    badge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300';
-                    badge.textContent = 'Unverified';
-                }
-                if (icon) {
-                    icon.className = 'fa-solid fa-triangle-exclamation text-amber-400';
-                }
-                if (desc) {
-                    desc.textContent = 'Complete a live selfie and BVN or NIN check to verify your identity.';
-                }
-                if (btn) {
-                    btn.textContent = 'Verify Identity';
-                    btn.className = 'mt-1 w-full rounded-xl bg-cyan-500/15 py-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 transition';
-                }
-                if (statusLabel && !activeUser.isGuest) {
-                    statusLabel.textContent = 'Real account (Unverified)';
-                }
-            }
-
-            const setBadge = document.getElementById('settings-kyc-badge');
-            const setDesc = document.getElementById('settings-kyc-desc');
-            const setBtn = document.getElementById('settings-kyc-btn');
-            if (isVerified) {
-                if (setBadge) {
-                    setBadge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300';
-                    setBadge.textContent = 'Verified ✅';
-                }
-                if (setDesc) {
-                    const idLabel = activeUser.kyc?.type ? activeUser.kyc.type.toUpperCase() : 'BVN';
-                    const masked = activeUser.kyc?.idMasked || '***';
-                    setDesc.textContent = hasVerifiedLegalName
-                        ? `Smile ID confirmed your identity and legal name (${masked}).`
-                        : `Identity verified (${masked}); refresh details to confirm your legal name for withdrawals.`;
-                }
-                if (setBtn) {
-                    setBtn.textContent = hasVerifiedLegalName ? 'View Identity Details' : 'Refresh Verification Details';
-                    setBtn.className = 'w-full rounded-xl border border-white/10 bg-white/5 py-2.5 text-xs font-bold text-slate-300 hover:bg-white/10 transition';
-                }
-            } else {
-                if (setBadge) {
-                    setBadge.className = 'text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300';
-                    setBadge.textContent = 'Unverified';
-                }
-                if (setDesc) {
-                    setDesc.textContent = 'Complete a live selfie and BVN or NIN check to verify your identity.';
-                }
-                if (setBtn) {
-                    setBtn.textContent = 'Verify Identity';
-                    setBtn.className = 'w-full rounded-xl bg-cyan-500/15 py-2.5 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 transition';
-                }
-            }
+        function accountLookupMessage(result, bankName) {
+            const message = String(result?.message || '').trim();
+            return message
+                ? 'Could not resolve this ' + (bankName || 'bank') + ' account: ' + message.slice(0, 100)
+                : 'Could not resolve this ' + (bankName || 'bank') + ' account number.';
         }
 
-        function openKycModal(origin = 'profile') {
-            kycTriggerOrigin = origin;
-            payoutEditOnly = false;
-            setKycVerificationLoading(false);
-            updateKycIdNumberPrompt();
-            const modal = document.getElementById('kyc-modal');
-            const verifiedView = document.getElementById('kyc-verified-view');
-            const formView = document.getElementById('kyc-form');
-            const subtitle = document.getElementById('kyc-modal-subtitle');
-            const statusMsg = document.getElementById('kyc-status-msg');
-            document.getElementById('kyc-biometric-instructions')?.classList.remove('hidden');
-            document.getElementById('kyc-biometric-disclaimer')?.classList.remove('hidden');
-            if (statusMsg) statusMsg.textContent = '';
-            loadPaystackBankOptions(activeUser.kyc?.bankCode || '').catch(error => {
-                console.error('Could not load Nigerian bank list:', error);
-                if (statusMsg) statusMsg.textContent = error?.message || 'Could not load the bank list.';
-            });
-            const hasVerifiedLegalName = Boolean(
-                activeUser.kyc?.legalName && activeUser.kyc?.legalNameVerifiedAt
-            );
-            if (activeUser.isVerified && hasVerifiedLegalName) {
-                if (verifiedView) verifiedView.classList.remove('hidden');
-                if (formView) formView.classList.add('hidden');
-                const det = document.getElementById('kyc-verified-details');
-                if (det) {
-                    const idLabel = activeUser.kyc?.type ? activeUser.kyc.type.toUpperCase() : 'BVN';
-                    det.textContent = `${idLabel}: ${activeUser.kyc?.idMasked || '***'} | Name: ${activeUser.kyc?.name || activeUser.name}`;
-                }
-            } else {
-                if (verifiedView) verifiedView.classList.add('hidden');
-                if (formView) formView.classList.remove('hidden');
-                if (activeUser.isVerified && subtitle) {
-                    subtitle.textContent = 'Your identity was verified, but a provider-verified legal name is still needed. Complete the Smile ID biometric check so withdrawals can be matched to your identity record.';
-                } else if (origin === 'withdrawal' && subtitle) {
-                    subtitle.textContent = 'Identity verification is required. Complete the biometric BVN or NIN check before submitting a withdrawal request.';
-                } else if (subtitle) {
-                    subtitle.textContent = 'Verify your identity with a live selfie and your BVN or NIN.';
-                }
-            }
-            if (modal) modal.classList.remove('hidden');
-        }
-
-        function editKycPayoutAccount() {
-            payoutEditOnly = true;
-            document.getElementById('kyc-verified-view')?.classList.add('hidden');
-            document.getElementById('kyc-form')?.classList.remove('hidden');
-            document.getElementById('kyc-biometric-instructions')?.classList.add('hidden');
-            document.getElementById('kyc-biometric-disclaimer')?.classList.add('hidden');
-            const bankSelect = document.getElementById('kyc-bank-select');
-            const accountInput = document.getElementById('kyc-account-input');
-            if (bankSelect && activeUser.kyc?.bankCode) {
-                const bankOption = Array.from(bankSelect.options)
-                    .find(option => option.value.startsWith(`${activeUser.kyc.bankCode}|`));
-                if (bankOption) bankSelect.value = bankOption.value;
-            }
-            if (accountInput) accountInput.value = activeUser.kyc?.accountNumber || '';
-            if (accountInput?.value && bankSelect?.value) resolveKycAccountName();
-            setKycButtonBusy(false, 'SAVE BANK ACCOUNT');
-            setKycStatus('Choose a bank account whose holder name matches your verified identity.');
-        }
-
-        function closeKycModal() {
-            setKycVerificationLoading(false);
-            document.getElementById('kyc-modal')?.classList.add('hidden');
-            ['kyc-id-number', 'kyc-first-name', 'kyc-last-name'].forEach(id => {
-                const input = document.getElementById(id);
-                if (input) input.value = '';
-            });
-            const consent = document.getElementById('kyc-data-consent');
-            if (consent) consent.checked = false;
-        }
-
-        // Resolves the registered account holder name for a NUBAN account.
-        // The Paystack secret key never reaches the browser: the lookup goes
-        // through the 'verify-identity' edge function, which holds the secret.
-        // Distinguishes why a lookup failed so the UI can say something useful:
-        //   { success: true,  account_name }
-        //   { success: false, reason: 'rejected'   }  provider said no / bad accoun
-        //   { success: false, reason: 'quota'     }  provider rate/quota limi
-        //   { success: false, reason: 'auth'      }  session missing/expired
-        //   { success: false, reason: 'not_deployed' } function is not published
-        //   { success: false, reason: 'unreachable'}  network or config failure
-        //
-        // The 400/422 body Paystack returns for an unresolvable account is a
-        // perfectly normal answer, so it must be told apart from a transpor
-        // failure. supabase-js surfaces every non-2xx as an error whose
-        // context holds the real Response; without reading it, a wrong accoun
-        // number and a dead network look identical.
         async function fetchLivePaystackAccountName(bankCode, accountNumber) {
-            const cleanCode = String(bankCode || '').split('|')[0].trim();
-            if (!cleanCode || !/^\d{10}$/.test(String(accountNumber || ''))) {
-                return { success: false, reason: 'rejected', message: 'Enter a valid 10-digit account number.' };
-            }
-
-            // Supabase Edge Function 'verify-identity'
             const client = getSupabaseAuthClient();
-            if (!client) {
-                return { success: false, reason: 'unreachable', message: 'Could not reach the server. Check your connection and try again.' };
-            }
-
-            // The function rejects a request with no JWT before it ever looks
-            // at the account, so check the session here and say so plainly
-            // rather than reporting a misleading "invalid account".
-            let token = '';
-            try {
-                const { data: sessionData } = await client.auth.getSession();
-                token = sessionData?.session?.access_token || '';
-            } catch (e) { /* fall through to the auth branch below */ }
-            if (!token) {
-                return { success: false, reason: 'auth', message: 'Your session expired. Please log in again.' };
-            }
-
-            try {
-                const { data, error } = await client.functions.invoke('verify-identity', {
-                    body: { action: 'resolve_account', bankCode: cleanCode, accountNumber }
-                });
-                const errMsg = String(error?.message || '');
-                if (!error && data?.success && data.account_name) {
-                    return { success: true, account_name: data.account_name };
-                }
-
-                // Read the real HTTP status out of the FunctionsHttpError.
-                let status = 0;
-                let bodyText = '';
+            if (!client) return { success: false, message: 'Bank verification is unavailable. Check your connection.' };
+            const { data, error } = await client.functions.invoke('bank-verification', {
+                body: { action: 'resolve_account', bank_code: String(bankCode || '').split('|')[0], account_number: accountNumber }
+            });
+            if (error || !data?.success || !data.data?.account_name) {
+                let message = data?.error || error?.message || 'Could not resolve the bank account.';
                 try {
-                    const res = error?.context;
-                    if (res && typeof res.status === 'number') {
-                        status = res.status;
-                        bodyText = await res.clone().text();
-                    }
-                } catch (e) { /* non-Response context */ }
-
-                if (status === 401 || status === 403) {
-                    return { success: false, reason: 'auth', message: 'Your session expired. Please log in again.' };
+                    const response = error?.context;
+                    if (response?.clone) message = (await response.clone().json())?.error || message;
+                } catch (parseError) {
+                    console.warn('Could not parse Paystack account-resolution error:', parseError);
                 }
-                // supabase-js reports a function that was never deployed (or
-                // was deleted) as a bare 404 with no JSON body.
-                if (status === 404) {
-                    console.warn('[OddZone] verify-identity edge function is not deployed.');
-                    return { success: false, reason: 'not_deployed', message: 'Account verification service is not available yet.' };
-                }
-                if (/fetch|network|cors|failed to fetch|load failed|timeout/i.test(errMsg) && !status) {
-                    console.warn('[OddZone] Could not reach the account verification service:', errMsg);
-                    return { success: false, reason: 'unreachable', message: errMsg };
-                }
-
-                const message = String(data?.error || bodyText || errMsg || '');
-                // Paystack's test keys only allow a handful of live resolves per
-                // day, which is a limit on our account, not a fault in the user's
-                // account number.
-                if (/limit|quota|upgrade to live/i.test(message)) {
-                    console.warn('[OddZone] Account resolve quota exhausted:', message);
-                    return { success: false, reason: 'quota', message };
-                }
-                return { success: false, reason: 'rejected', message };
-            } catch (e) {
-                const message = String(e?.message || e);
-                console.warn('[OddZone] Could not reach the account verification service:', message);
-                return { success: false, reason: 'unreachable', message };
+                return { success: false, message };
             }
+            return { success: true, account_name: String(data.data.account_name) };
         }
 
         let livePaystackBanks = null;
         let bankListLoadPromise = null;
         async function loadPaystackBankOptions(preferredBankCode = '') {
-            const selects = [
-                document.getElementById('kyc-bank-select'),
-                document.getElementById('withdraw-bank')
-            ].filter(Boolean);
-            if (!selects.length) return;
+            const select = document.getElementById('withdraw-bank');
+            if (!select) return;
             if (!livePaystackBanks) {
                 if (!bankListLoadPromise) {
                     bankListLoadPromise = (async () => {
                         const client = getSupabaseAuthClient();
-                        if (!client) throw new Error('Bank lookup is unavailable. Please check your connection.');
-                        const { data: sessionData, error: sessionError } = await client.auth.getSession();
-                        if (sessionError || !sessionData?.session) {
-                            throw new Error('Please sign in again to load the bank list.');
-                        }
-                        const { data, error } = await client.functions.invoke('verify-identity', {
-                            body: { action: 'list_banks' }
+                        if (!client) throw new Error('Bank lookup is unavailable. Check your connection.');
+                        const { data, error } = await client.functions.invoke('bank-verification', {
+                            body: { action: 'get_banks' }
                         });
-                        if (error) {
-                            let message = error.message || 'Could not load the bank list.';
+                        if (error || !data?.success || !Array.isArray(data.data) || !data.data.length) {
+                            let message = data?.error || error?.message || 'Could not load the bank list.';
                             try {
-                                const response = error.context;
-                                if (response?.clone) {
-                                    const body = await response.clone().json();
-                                    message = body?.error || message;
-                                }
+                                const response = error?.context;
+                                if (response?.clone) message = (await response.clone().json())?.error || message;
                             } catch (parseError) {
-                                console.warn('Could not parse bank-list error response:', parseError);
+                                console.warn('Could not parse bank-list error:', parseError);
                             }
                             throw new Error(message);
                         }
-                        if (!data?.success || !Array.isArray(data.banks) || !data.banks.length) {
-                            throw new Error(data?.error || 'The bank provider returned an empty bank list.');
-                        }
-                        livePaystackBanks = data.banks
+                        livePaystackBanks = data.data
                             .filter(bank => bank && /^\d{2,8}$/.test(String(bank.code)) && String(bank.name || '').trim())
                             .map(bank => ({ code: String(bank.code), name: String(bank.name).trim() }));
                         if (!livePaystackBanks.length) throw new Error('The bank provider returned no usable banks.');
-                        return livePaystackBanks;
                     })();
                 }
                 try {
@@ -2635,640 +2471,14 @@
                     if (livePaystackBanks) bankListLoadPromise = null;
                 }
             }
-
-            selects.forEach(select => {
-                const previousCode = (select.value || '').split('|')[0];
-                const wantedCode = String(preferredBankCode || previousCode || '').trim();
-                const fragment = document.createDocumentFragment();
-                fragment.appendChild(new Option('Select your bank', ''));
-                livePaystackBanks.forEach(bank => {
-                    fragment.appendChild(new Option(bank.name, `${bank.code}|${bank.name}`));
-                });
-                select.replaceChildren(fragment);
-                const match = livePaystackBanks.find(bank => bank.code === wantedCode);
-                if (match) select.value = `${match.code}|${match.name}`;
-            });
-        }
-
-        // Turns a failed lookup into one short line for the form, so the player
-        // is never left with an empty box wondering whether it worked.
-        function accountLookupMessage(result, bankName) {
-            switch (result?.reason) {
-                case 'quota':
-                    return 'The bank name lookup is rate-limited. Please try again later.';
-                case 'auth':
-                    return 'Please log in again to verify the account name.';
-                case 'not_deployed':
-                    return 'The bank verification service is not deployed.';
-                case 'unreachable':
-                    return 'Could not reach the bank lookup service. Check your connection and try again.';
-                default: {
-                    const detail = String(result?.message || '').replace(/^.*?message["']?\s*:\s*/i, '').slice(0, 90);
-                    return detail
-                        ? `Could not resolve this ${bankName || 'bank'} account: ${detail}`
-                        : `Could not resolve this ${bankName || 'bank'} account number.`;
-                }
-            }
-        }
-
-        function validateBvnOrNin(idNumber, type = 'bvn') {
-            const clean = String(idNumber || '').trim();
-            if (type !== 'bvn') {
-                return { valid: false, error: 'NIN verification is not currently supported. Please use BVN.' };
-            }
-            if (!/^\d{11}$/.test(clean)) {
-                return { valid: false, error: 'BVN must be exactly 11 digits.' };
-            }
-            return { valid: true };
-        }
-
-        function validateLegalName(name) {
-            const clean = String(name || '').trim().replace(/\s+/g, ' ');
-            if (!clean || clean.length < 5) {
-                return { valid: false, error: 'Full legal name must be at least 5 characters long.' };
-            }
-            const parts = clean.split(' ');
-            if (parts.length < 2) {
-                return { valid: false, error: 'Please enter both your First Name and Last Name (Surname).' };
-            }
-            // Reject gibberish / single letters
-            for (const part of parts) {
-                if (part.length < 2) {
-                    return { valid: false, error: 'Each name part must be at least 2 letters long.' };
-                }
-                if (!/^[A-Za-z'-]+$/.test(part)) {
-                    return { valid: false, error: 'Names must only contain letters (no numbers or symbols).' };
-                }
-            }
-            // Block generic test/fake names
-            const lower = clean.toLowerCase();
-            const fakeNames = ['test user', 'test test', 'john doe', 'jane doe', 'admin user', 'fake name', 'random user', 'demo account', 'player one', 'player two', 'asdf asdf', 'qwerty keyboard', 'sample user'];
-            if (fakeNames.includes(lower)) {
-                return { valid: false, error: 'Please enter your real legal name as registered on your ID.' };
-            }
-            return { valid: true, cleanName: clean };
-        }
-
-        function validateDateOfBirth(dobString) {
-            if (!dobString) {
-                return { valid: false, error: 'Please select your Date of Birth.' };
-            }
-            const dob = new Date(dobString);
-            if (isNaN(dob.getTime())) {
-                return { valid: false, error: 'Invalid Date of Birth.' };
-            }
-            const today = new Date();
-            let age = today.getFullYear() - dob.getFullYear();
-            const monthDiff = today.getMonth() - dob.getMonth();
-            if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < dob.getDate())) {
-                age--;
-            }
-            if (age < 18) {
-                return { valid: false, error: `You must be at least 18 years old to complete verification (Current age: ${age}).` };
-            }
-            if (age > 105 || dob.getFullYear() < 1920) {
-                return { valid: false, error: 'Please provide a realistic Date of Birth.' };
-            }
-            return { valid: true, age };
-        }
-
-        function normalizeBankAccountName(value) {
-            return String(value || '').normalize('NFKC').toLocaleLowerCase('en').replace(/\s+/g, ' ').trim();
-        }
-
-        let resolveKycDebounce = null;
-        async function resolveKycAccountName() {
-            clearTimeout(resolveKycDebounce);
-            const resolvedEl = document.getElementById('kyc-account-resolved-name');
-            const cardEl = document.getElementById('kyc-account-card');
-            const cardNameEl = document.getElementById('kyc-card-acc-name');
-            const cardBankEl = document.getElementById('kyc-card-acc-bank');
-            const accountInput = document.getElementById('kyc-account-input');
-            const bankSelect = document.getElementById('kyc-bank-select');
-            const accountNumber = (accountInput?.value || '').trim();
-            const bankVal = bankSelect?.value || '';
-            const [bankCode, bankName] = bankVal.split('|');
-
-            if (!resolvedEl) return;
-            if (!/^\d{10}$/.test(accountNumber) || !bankCode) {
-                resolvedEl.textContent = '';
-                if (cardEl) cardEl.classList.add('hidden');
-                const nameInput = document.getElementById('kyc-name-input');
-                if (nameInput) nameInput.value = '';
-                return;
-            }
-
-            resolvedEl.textContent = `Verifying ${bankName} account…`;
-            resolvedEl.className = 'mt-1 text-[11px] font-semibold text-cyan-300 min-h-4';
-            if (cardEl) cardEl.classList.add('hidden');
-            const nameInput = document.getElementById('kyc-name-input');
-            if (nameInput) nameInput.value = '';
-
-            resolveKycDebounce = setTimeout(async () => {
-                const liveResult = await fetchLivePaystackAccountName(bankCode, accountNumber);
-                if (accountInput.value.trim() !== accountNumber || bankSelect.value !== bankVal) return;
-                if (liveResult && liveResult.success && liveResult.account_name) {
-                    if (activeUser.isVerified && activeUser.kyc?.legalName
-                        && normalizeBankAccountName(liveResult.account_name)
-                            !== normalizeBankAccountName(activeUser.kyc.legalName)) {
-                        if (cardEl) cardEl.classList.add('hidden');
-                        resolvedEl.textContent = 'Withdrawal failed: The bank account name must match your verified account name.';
-                        resolvedEl.className = 'mt-1 text-[11px] font-semibold text-rose-300 min-h-4';
-                        return;
-                    }
-                    resolvedEl.textContent = '';
-                    if (cardEl && cardNameEl && cardBankEl) {
-                        cardNameEl.textContent = liveResult.account_name;
-                        cardBankEl.textContent = `${bankName} · ${accountNumber}`;
-                        cardEl.classList.remove('hidden');
-                    }
-                    if (nameInput) nameInput.value = liveResult.account_name;
-                    return;
-                }
-                // The lookup did not return a name. Showing the number back with
-                // the account holder's own name stamped on it looks like a
-                // verified match while proving nothing, so the card stays hidden
-                // and the reason is spelled out instead.
-                if (cardEl) cardEl.classList.add('hidden');
-                if (nameInput) nameInput.value = '';
-                resolvedEl.textContent = `⚠️ ${accountLookupMessage(liveResult, bankName)}`;
-                resolvedEl.className = 'mt-1 text-[11px] font-semibold text-amber-300 min-h-4';
-            }, 300);
-        }
-
-        let pendingSmileSessionId = null;
-
-        function setKycStatus(message, isError = false) {
-            const status = document.getElementById('kyc-status-msg');
-            if (!status) return;
-            status.textContent = message;
-            status.className = `min-h-4 text-center text-xs ${isError ? 'text-rose-300' : 'text-emerald-300'}`;
-        }
-
-        function setKycVerificationLoading(isLoading, detail = 'Checking your bank account name.') {
-            const overlay = document.getElementById('kyc-verification-loading');
-            const detailEl = document.getElementById('kyc-loader-detail');
-            if (!overlay) return;
-            overlay.classList.toggle('hidden', !isLoading);
-            overlay.setAttribute('aria-hidden', String(!isLoading));
-            if (detailEl) detailEl.textContent = detail;
-        }
-
-        function updateKycIdNumberPrompt() {
-            const idType = document.getElementById('kyc-id-type')?.value === 'NIN' ? 'NIN' : 'BVN';
-            const label = document.getElementById('kyc-id-number-label');
-            const input = document.getElementById('kyc-id-number');
-            if (label) label.textContent = `11-digit ${idType}`;
-            if (input) input.placeholder = `11-digit ${idType}`;
-        }
-
-        async function getKycFunctionErrorMessage(error, data, fallback) {
-            if (typeof data?.error === 'string' && data.error.trim()) return data.error.trim();
-
-            const response = error?.context;
-            if (response?.clone) {
-                try {
-                    const payload = await response.clone().json();
-                    if (typeof payload?.error === 'string' && payload.error.trim()) return payload.error.trim();
-                    if (typeof payload?.message === 'string' && payload.message.trim()) return payload.message.trim();
-                } catch (parseError) {
-                    console.warn('Could not parse identity verification error response:', parseError);
-                }
-            }
-
-            const message = typeof error?.message === 'string' ? error.message.trim() : '';
-            if (message && !/returned a non-2xx status code/i.test(message)) return message;
-            if (response?.status) return `${fallback} (HTTP ${response.status}).`;
-            return fallback;
-        }
-
-        function setKycButtonBusy(isBusy, label = 'VERIFY IDENTITY AND FACE') {
-            const button = document.getElementById('btn-submit-kyc');
-            if (!button) return;
-            button.disabled = isBusy;
-            button.innerHTML = isBusy
-                ? '<i class="fa-solid fa-spinner fa-spin text-xs"></i><span>CONNECTING SECURELY…</span>'
-                : `<i class="fa-solid fa-shield-halved text-xs"></i><span>${label}</span>`;
-        }
-
-        async function ensureSmileIdentitySdk() {
-            if (typeof window.SmileIdentity === 'function') return;
-            await new Promise((resolve, reject) => {
-                const script = document.createElement('script');
-                script.src = 'https://cdn.usesmileid.com/inline/v12/js/script.min.js';
-                script.async = true;
-                script.onload = resolve;
-                script.onerror = () => reject(new Error('Could not load the Smile ID verification flow.'));
-                document.head.appendChild(script);
-            });
-            if (typeof window.SmileIdentity !== 'function') {
-                throw new Error('Smile ID verification is unavailable. Refresh the page and try again.');
-            }
-        }
-
-        async function startBiometricKyc() {
-            if (pendingSmileSessionId) {
-                await checkBiometricKycStatus(pendingSmileSessionId);
-                return;
-            }
-            if (activeUser.isGuest || !activeUser.id) {
-                setKycStatus('Please sign in to a registered account before verifying.', true);
-                return;
-            }
-
-            const client = getSupabaseAuthClient();
-            if (!client) {
-                setKycStatus('Identity verification service is unavailable. Check your connection.', true);
-                return;
-            }
-            const idType = document.getElementById('kyc-id-type')?.value || '';
-            const idNumber = document.getElementById('kyc-id-number')?.value.trim() || '';
-            const firstName = document.getElementById('kyc-first-name')?.value.trim().replace(/\s+/g, ' ') || '';
-            const lastName = document.getElementById('kyc-last-name')?.value.trim().replace(/\s+/g, ' ') || '';
-            const consentGranted = document.getElementById('kyc-data-consent')?.checked === true;
-            if (!payoutEditOnly) {
-                if (!['BVN', 'NIN'].includes(idType) || !/^\d{11}$/.test(idNumber)) {
-                    setKycStatus(`Enter your valid 11-digit ${idType || 'BVN/NIN'}.`, true);
-                    return;
-                }
-                const namePattern = /^[\p{L}\p{M}][\p{L}\p{M} .'-]{1,99}$/u;
-                if (!namePattern.test(firstName) || !namePattern.test(lastName)) {
-                    setKycStatus('Enter your first and last name as shown on your ID.', true);
-                    return;
-                }
-                if (!activeUser.email || !consentGranted) {
-                    setKycStatus('Confirm the identity-data consent before continuing.', true);
-                    return;
-                }
-            }
-            const bankSelect = document.getElementById('kyc-bank-select');
-            const accountInput = document.getElementById('kyc-account-input');
-            const bankValue = bankSelect?.value || '';
-            const [bankCode, bankName] = bankValue.split('|');
-            const accountNumber = accountInput?.value.trim() || '';
-            if (!bankCode || !bankName || !/^\d{10}$/.test(accountNumber)) {
-                setKycStatus('Select your payout bank and enter its 10-digit account number.', true);
-                return;
-            }
-
-            setKycButtonBusy(true);
-            setKycStatus('Checking and saving your payout bank account…');
-            setKycVerificationLoading(true, 'Verifying your bank account and account-holder name.');
-            try {
-                const { data: sessionData, error: sessionError } = await client.auth.getSession();
-                if (sessionError || !sessionData?.session) {
-                    throw new Error('Your login session expired. Sign in again and retry.');
-                }
-
-                const { data: payoutData, error: payoutError } = await client.functions.invoke('verify-identity', {
-                    body: { action: 'save_payout_account', bankCode, bankName, accountNumber }
-                });
-                if (payoutError || !payoutData?.success) {
-                    throw new Error(await getKycFunctionErrorMessage(payoutError, payoutData, 'Could not verify your payout account.'));
-                }
-
-                if (payoutEditOnly) {
-                    payoutEditOnly = false;
-                    activeUser.kyc = {
-                        ...(activeUser.kyc || {}),
-                        bankCode,
-                        bankName,
-                        accountNumber,
-                        accountName: payoutData.account_name || ''
-                    };
-                    saveCurrentUserSession(activeUser);
-                    const users = readUsers();
-                    const userIndex = users.findIndex(user => user.email.toLowerCase() === activeUser.email.toLowerCase());
-                    if (userIndex >= 0) {
-                        users[userIndex].kyc = activeUser.kyc;
-                        writeUsers(users);
-                    }
-                    document.getElementById('kyc-form')?.classList.add('hidden');
-                    document.getElementById('kyc-verified-view')?.classList.remove('hidden');
-                    setKycButtonBusy(false, 'IDENTITY VERIFIED');
-                    setKycStatus('Bank account verified. Its holder name matches your verified identity.');
-                    return;
-                }
-
-                await ensureSmileIdentitySdk();
-                setKycStatus('Preparing your secure biometric verification…');
-                const { data, error } = await client.functions.invoke('verify-identity', {
-                    body: { action: 'start_biometric' }
-                });
-                if (error || !data?.success || !data.token || !data.session_id) {
-                    throw new Error(await getKycFunctionErrorMessage(error, data, 'Could not start biometric verification.'));
-                }
-
-                pendingSmileSessionId = data.session_id;
-                setKycVerificationLoading(false);
-                window.SmileIdentity({
-                    token: data.token,
-                    product: 'biometric_kyc',
-                    callback_url: data.callback_url,
-                    environment: data.environment,
-                    partner_details: data.partner_details,
-                    id_selection: { NG: [idType] },
-                    id_info: {
-                        NG: { [idType]: { id_number: idNumber } }
-                    },
-                    user_details: {
-                        given_names: firstName,
-                        last_name: lastName,
-                        email: activeUser.email
-                    },
-                    partner_params: { oddzone_session_id: data.session_id },
-                    onResult: (result) => {
-                        ['kyc-id-number', 'kyc-first-name', 'kyc-last-name'].forEach(id => {
-                            const input = document.getElementById(id);
-                            if (input) input.value = '';
-                        });
-                        const consent = document.getElementById('kyc-data-consent');
-                        if (consent) consent.checked = false;
-                        if (result.status === 'success') {
-                            setKycButtonBusy(false, 'CHECK VERIFICATION STATUS');
-                            setKycStatus('Submitted securely. Waiting for Smile ID to finish the ID, selfie, and liveness checks…');
-                            void pollBiometricKycResult(data.session_id);
-                        } else if (result.status === 'failure') {
-                            pendingSmileSessionId = null;
-                            setKycButtonBusy(false);
-                            setKycStatus(result.error?.message || 'Smile ID could not submit the verification. Please retry.', true);
-                        } else {
-                            setKycButtonBusy(false, 'VERIFY IDENTITY AND FACE');
-                            setKycStatus('Verification was closed before it was submitted.', true);
-                        }
-                    }
-                });
-                setKycButtonBusy(false, 'CHECK VERIFICATION STATUS');
-                setKycStatus('Complete the consent, ID, and live selfie steps in the Smile ID window.');
-            } catch (error) {
-                console.error('Could not start Smile ID verification:', error);
-                setKycButtonBusy(false);
-                setKycStatus(error?.message || 'Could not start biometric verification. Please retry.', true);
-            } finally {
-                setKycVerificationLoading(false);
-            }
-        }
-
-        async function checkBiometricKycStatus(sessionId) {
-            if (!sessionId) {
-                setKycStatus('No submitted verification is waiting for a result.', true);
-                return 'error';
-            }
-            const client = getSupabaseAuthClient();
-            if (!client) {
-                setKycStatus('Could not reach the verification service. Check your connection.', true);
-                return 'error';
-            }
-            setKycVerificationLoading(true, 'Checking the Smile ID result and matching your bank-account name.');
-            try {
-                const { data, error } = await client.functions.invoke('verify-identity', {
-                    body: { action: 'biometric_status', session_id: sessionId }
-                });
-                if (error || !data?.success) {
-                    throw new Error(await getKycFunctionErrorMessage(error, data, 'Could not check the verification status.'));
-                }
-                if (data.status === 'clear') {
-                    pendingSmileSessionId = null;
-                    const hasTrustedName = Boolean(
-                        data.profile?.verified_legal_name && data.profile?.legal_name_verified_at
-                    );
-                    activeUser.isVerified = true;
-                    activeUser.kyc = {
-                        ...(activeUser.kyc || {}),
-                        type: 'biometric',
-                        idMasked: data.profile?.kyc_id_masked || '***',
-                        name: data.profile?.verified_legal_name || activeUser.name,
-                        legalName: data.profile?.verified_legal_name || '',
-                        legalNameVerifiedAt: data.profile?.legal_name_verified_at || '',
-                        bankCode: data.profile?.bank_code || '',
-                        bankName: data.profile?.bank_name || '',
-                        accountNumber: data.profile?.account_number || '',
-                        verifiedAt: data.completed_at
-                    };
-                    saveCurrentUserSession(activeUser);
-                    const users = readUsers();
-                    const userIndex = users.findIndex(user => user.email.toLowerCase() === activeUser.email.toLowerCase());
-                    if (userIndex >= 0) {
-                        users[userIndex].isVerified = true;
-                        users[userIndex].kyc = activeUser.kyc;
-                        writeUsers(users);
-                    }
-                    updateKycUI();
-                    setKycButtonBusy(false, 'IDENTITY VERIFIED');
-                    if (!hasTrustedName) {
-                        setKycStatus('Smile ID verified your identity, but did not return the legal name needed to match your bank. Retry verification or contact support.', true);
-                    } else if (data.bank_name_matches === true) {
-                        setKycStatus('Smile ID verified your BVN/NIN and live face. The linked bank account name also matches.');
-                    } else if (data.bank_name_matches === false) {
-                        setKycStatus('Your identity is verified, but the bank account holder name does not match. Update your payout bank account before withdrawing.', true);
-                    } else {
-                        setKycStatus(data.bank_match_error || 'Your identity is verified, but the linked bank account name could not be confirmed. Retry or update your payout bank account.', true);
-                    }
-                    const details = document.getElementById('kyc-verified-details');
-                    if (details && hasTrustedName) {
-                        details.textContent = data.bank_name_matches === true
-                            ? `Biometric identity and bank name confirmed · ${activeUser.kyc.idMasked}`
-                            : `Biometric identity confirmed; bank-name match required · ${activeUser.kyc.idMasked}`;
-                    }
-                    document.getElementById('kyc-verified-view')?.classList.toggle('hidden', !hasTrustedName);
-                    document.getElementById('kyc-form')?.classList.toggle('hidden', hasTrustedName);
-                    if (hasTrustedName && data.bank_name_matches === true && kycTriggerOrigin === 'withdrawal') {
-                        setTimeout(() => {
-                            closeKycModal();
-                            openWithdrawModal();
-                        }, 1200);
-                    }
-                    return 'clear';
-                }
-                if (['attention', 'block', 'error'].includes(data.status)) {
-                    pendingSmileSessionId = null;
-                    setKycButtonBusy(false);
-                    const message = data.status === 'attention'
-                        ? 'Smile ID needs a manual review. Please contact support before retrying.'
-                        : data.status === 'block'
-                            ? 'Smile ID could not verify the identity or liveness. Check your details and retry, or contact support.'
-                            : 'Smile ID could not complete the check. Please retry later.';
-                    setKycStatus(message, true);
-                    return data.status;
-                }
-                setKycStatus('Smile ID is still processing your verification. You can check again shortly.');
-                return 'pending';
-            } catch (error) {
-                console.error('Could not check Smile ID status:', error);
-                setKycStatus(error?.message || 'Could not check verification status.', true);
-                return 'error';
-            } finally {
-                setKycVerificationLoading(false);
-            }
-        }
-
-        async function pollBiometricKycResult(sessionId) {
-            for (let attempt = 0; attempt < 36; attempt++) {
-                await new Promise(resolve => setTimeout(resolve, 5000));
-                const status = await checkBiometricKycStatus(sessionId);
-                if (status !== 'pending') return;
-            }
-            setKycStatus('The verification is still processing. Use “Check Verification Status” to check again.');
-        }
-
-        async function handleKycSubmit(event) {
-            event.preventDefault();
-            const statusEl = document.getElementById('kyc-status-msg');
-            function setKycMsg(text, isErr) {
-                if (statusEl) {
-                    statusEl.textContent = text;
-                    statusEl.style.color = isErr ? '#f87171' : '#86efac';
-                }
-            }
-            if (activeUser.isGuest) {
-                setKycMsg('Please log in with a registered account to complete KYC verification.', true);
-                return;
-            }
-
-            const numInput = document.getElementById('kyc-number-input');
-            const bankSelect = document.getElementById('kyc-bank-select');
-            const accountInput = document.getElementById('kyc-account-input');
-            const nameInput = document.getElementById('kyc-name-input');
-            const dobInput = document.getElementById('kyc-dob-input');
-            const submitBtn = document.getElementById('btn-submit-kyc');
-
-            const idNumber = (numInput?.value || '').trim();
-            const bankVal = bankSelect?.value || '';
-            const [bankCode, bankName] = bankVal.split('|');
-            const accountNumber = (accountInput?.value || '').trim();
-            const rawLegalName = (nameInput?.value || '').trim();
-            const dob = dobInput?.value;
-
-            // Check BVN format; only the provider can confirm the identity.
-            const idCheck = validateBvnOrNin(idNumber, currentKycType);
-            if (!idCheck.valid) {
-                setKycMsg(`❌ ${idCheck.error}`, true);
-                return;
-            }
-
-            // 2. Bank Selection check
-            if (!bankCode || !bankName) {
-                setKycMsg('❌ Please select your Nigerian payout bank.', true);
-                return;
-            }
-
-            // 3. Central Bank of Nigeria NUBAN check digit algorithm
-            if (!/^\d{10}$/.test(accountNumber)) {
-                setKycMsg('❌ Please enter a valid 10-digit Nigerian NUBAN account number.', true);
-                return;
-            }
-
-            // 4. Full Legal Name validation
-            const nameCheck = validateLegalName(rawLegalName);
-            if (!nameCheck.valid) {
-                setKycMsg(`❌ ${nameCheck.error}`, true);
-                return;
-            }
-            const legalName = nameCheck.cleanName;
-
-            // 5. Date of Birth & 18+ Age check
-            const dobCheck = validateDateOfBirth(dob);
-            if (!dobCheck.valid) {
-                setKycMsg(`❌ ${dobCheck.error}`, true);
-                return;
-            }
-
-            // Disable submit button during verification check
-            if (submitBtn) {
-                submitBtn.disabled = true;
-                submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-xs"></i><span>VERIFYING BVN WITH BANK…</span>';
-            }
-            setKycMsg('🔍 Verifying details against Nigerian banking records (₦0.00 zero cost)…', false);
-
-            if (currentKycType !== 'bvn') {
-                if (submitBtn) submitBtn.disabled = false;
-                setKycMsg('NIN verification is not available. Choose BVN or contact support.', true);
-                return;
-            }
-            if (!activeUser.id) {
-                if (submitBtn) submitBtn.disabled = false;
-                setKycMsg('A server-backed account is required for identity verification. Please sign in again.', true);
-                return;
-            }
-
-            let verifiedAccountName = '';
-            try {
-                const client = getSupabaseAuthClient();
-                if (!client) throw new Error('Identity verification service is unavailable.');
-                const { data: sessionData, error: sessionError } = await client.auth.getSession();
-                if (sessionError || !sessionData?.session) {
-                    throw new Error('Your login session expired. Please sign in again.');
-                }
-                const { data, error } = await client.functions.invoke('verify-identity', {
-                    body: {
-                        action: 'match_bvn',
-                        bvn: idNumber,
-                        bankCode,
-                        bankName,
-                        accountNumber,
-                        legalName,
-                        dateOfBirth: dob
-                    }
-                });
-                if (error) {
-                    let message = error.message || 'Identity verification failed.';
-                    try {
-                        const response = error.context;
-                        if (response?.clone) {
-                            const body = await response.clone().json();
-                            message = body?.error || message;
-                        }
-                    } catch (parseError) {
-                        console.warn('Could not parse identity verification error:', parseError);
-                    }
-                    throw new Error(message);
-                }
-                if (!data?.success || !data.account_name || !data.masked_bvn) {
-                    throw new Error(data?.error || 'Your identity could not be verified by the provider.');
-                }
-
-                verifiedAccountName = data.account_name;
-                activeUser.isVerified = true;
-                activeUser.kyc = {
-                    type: 'bvn',
-                    idMasked: data.masked_bvn,
-                    name: verifiedAccountName,
-                    bankCode,
-                    bankName,
-                    accountNumber,
-                    accountName: data.account_name,
-                    verifiedAt: new Date().toISOString()
-                };
-                saveCurrentUserSession(activeUser);
-                const users = readUsers();
-                const userIndex = users.findIndex(user => user.email.toLowerCase() === activeUser.email.toLowerCase());
-                if (userIndex >= 0) {
-                    users[userIndex].isVerified = true;
-                    users[userIndex].kyc = activeUser.kyc;
-                    writeUsers(users);
-                }
-            } catch (error) {
-                console.error('Identity verification failed:', error);
-                setKycMsg(error?.message || 'Identity verification failed. Please try again.', true);
-                return;
-            } finally {
-                if (submitBtn) {
-                    submitBtn.disabled = false;
-                    submitBtn.innerHTML = '<i class="fa-solid fa-shield-halved text-xs"></i><span>VERIFY REAL IDENTITY</span>';
-                }
-            }
-
-            updateKycUI();
-            setKycMsg(`✅ Verification successful! Your BVN is matched to ${verifiedAccountName} and the bank account is linked.`, false);
-
-            if (submitBtn) submitBtn.innerHTML = '<i class="fa-solid fa-circle-check text-xs"></i><span>IDENTITY VERIFIED</span>';
-
-            setTimeout(() => {
-                closeKycModal();
-                if (kycTriggerOrigin === 'withdrawal') {
-                    openWithdrawModal();
-                }
-            }, 1400);
+            const previousCode = (select.value || '').split('|')[0];
+            const wantedCode = String(preferredBankCode || previousCode || '').trim();
+            const fragment = document.createDocumentFragment();
+            fragment.appendChild(new Option('Select your bank', ''));
+            livePaystackBanks.forEach(bank => fragment.appendChild(new Option(bank.name, bank.code + '|' + bank.name)));
+            select.replaceChildren(fragment);
+            const match = livePaystackBanks.find(bank => bank.code === wantedCode);
+            if (match) select.value = match.code + '|' + match.name;
         }
 
         let resolveAccountDebounce = null;
@@ -3283,93 +2493,57 @@
             const accountNumber = (accountInput?.value || '').trim();
             const bankVal = bankSelect?.value || '';
             const [bankCode, bankName] = bankVal.split('|');
-
             if (!resolvedEl) return;
             if (!/^\d{10}$/.test(accountNumber) || !bankCode) {
                 resolvedEl.textContent = '';
-                if (cardEl) cardEl.classList.add('hidden');
+                cardEl?.classList.add('hidden');
                 return;
             }
-
-            resolvedEl.textContent = 'Verifying bank account with Paystack…';
+            resolvedEl.textContent = 'Verifying ' + bankName + ' account with Paystack…';
             resolvedEl.className = 'mt-1 text-[11px] font-semibold text-slate-400 min-h-4';
-
+            cardEl?.classList.add('hidden');
             resolveAccountDebounce = setTimeout(async () => {
-                const liveResult = await fetchLivePaystackAccountName(bankCode, accountNumber);
-                if (accountInput.value.trim() !== accountNumber || bankSelect.value !== bankVal) return;
-                if (liveResult && liveResult.success && liveResult.account_name) {
-                    const legalName = activeUser.kyc?.legalName;
-                    if (!legalName || normalizeBankAccountName(liveResult.account_name)
-                        !== normalizeBankAccountName(legalName)) {
-                        if (cardEl) cardEl.classList.add('hidden');
-                        resolvedEl.textContent = 'Withdrawal failed: The bank account name must match your verified account name.';
-                        resolvedEl.className = 'mt-1 text-[11px] font-semibold text-rose-300 min-h-4';
-                        return;
-                    }
-                    resolvedEl.textContent = '';
-                    if (cardEl && cardNameEl && cardBankEl) {
-                        cardNameEl.textContent = liveResult.account_name;
-                        cardBankEl.textContent = `${bankName} · ${accountNumber}`;
-                        cardEl.classList.remove('hidden');
-                    }
-                    return;
+                let result;
+                try {
+                    result = await fetchLivePaystackAccountName(bankCode, accountNumber);
+                } catch (error) {
+                    console.warn('Paystack account resolution failed:', error);
+                    result = { success: false, message: error?.message || 'Bank verification is temporarily unavailable.' };
                 }
-                if (cardEl) cardEl.classList.add('hidden');
-                resolvedEl.textContent = `⚠️ ${accountLookupMessage(liveResult, bankName)}`;
-                resolvedEl.className = 'mt-1 text-[11px] font-semibold text-amber-300 min-h-4';
+                if (accountInput.value.trim() !== accountNumber || bankSelect.value !== bankVal) return;
+                if (result.success) {
+                    if (cardNameEl) cardNameEl.textContent = result.account_name;
+                    if (cardBankEl) cardBankEl.textContent = bankName + ' · ' + accountNumber;
+                    cardEl?.classList.remove('hidden');
+                    resolvedEl.textContent = 'Bank account name confirmed by Paystack.';
+                    resolvedEl.className = 'mt-1 text-[11px] font-semibold text-emerald-300 min-h-4';
+                } else {
+                    cardEl?.classList.add('hidden');
+                    resolvedEl.textContent = accountLookupMessage(result, bankName);
+                    resolvedEl.className = 'mt-1 text-[11px] font-semibold text-amber-300 min-h-4';
+                }
             }, 300);
         }
 
         function openWithdrawModal() {
-            if (activeUser.isGuest) {
+            if (activeUser.isGuest || !activeUser.id) {
                 alert('Please log in to your account to withdraw funds.');
                 return;
             }
-            if (!activeUser.isVerified
-                || !activeUser.kyc?.legalName
-                || !activeUser.kyc?.legalNameVerifiedAt) {
-                openKycModal('withdrawal');
-                return;
-            }
-            loadPaystackBankOptions(activeUser.kyc?.bankCode || '').catch(error => {
+            loadPaystackBankOptions().catch(error => {
                 console.error('Could not load Nigerian bank list:', error);
                 const status = document.getElementById('withdraw-resolved-name');
                 if (status) status.textContent = error?.message || 'Could not load the bank list.';
             });
             const maxEl = document.getElementById('withdraw-max-balance');
-            if (maxEl) maxEl.textContent = `₦${userWalletBalance.toLocaleString()}`;
+            if (maxEl) maxEl.textContent = '₦' + userWalletCashBalance.toLocaleString();
             const amountInput = document.getElementById('withdraw-amount');
-            if (amountInput) amountInput.value = Math.min(userWalletBalance, 5000);
-
-            // Prefill with verified KYC bank details
-            const bankSelect = document.getElementById('withdraw-bank');
-            const accountInput = document.getElementById('withdraw-account');
-            const cardEl = document.getElementById('withdraw-account-card');
-            const cardNameEl = document.getElementById('withdraw-card-acc-name');
-            const cardBankEl = document.getElementById('withdraw-card-acc-bank');
-            const resolvedEl = document.getElementById('withdraw-resolved-name');
-
-            if (activeUser.kyc?.bankCode && activeUser.kyc?.accountNumber) {
-                if (bankSelect && activeUser.kyc.bankCode) {
-                    const matchOpt = Array.from(bankSelect.options).find(o => o.value.startsWith(activeUser.kyc.bankCode));
-                    if (matchOpt) bankSelect.value = matchOpt.value;
-                }
-                if (accountInput) {
-                    accountInput.value = activeUser.kyc.accountNumber;
-                }
-                if (cardEl && cardNameEl && cardBankEl) {
-                    cardNameEl.textContent = activeUser.kyc.accountName || activeUser.kyc.name || 'Verified Recipient';
-                    cardBankEl.textContent = `${activeUser.kyc.bankName || 'Nigerian Bank'} · ${activeUser.kyc.accountNumber}`;
-                    cardEl.classList.remove('hidden');
-                }
-                if (resolvedEl) resolvedEl.textContent = '';
-            } else {
-                if (cardEl) cardEl.classList.add('hidden');
-                if (resolvedEl) resolvedEl.textContent = '';
-            }
-
-            const msgEl = document.getElementById('withdraw-status-msg');
-            if (msgEl) msgEl.textContent = '';
+            if (amountInput) amountInput.value = Math.min(userWalletCashBalance, 5000);
+            document.getElementById('withdraw-account-card')?.classList.add('hidden');
+            const status = document.getElementById('withdraw-resolved-name');
+            if (status) status.textContent = '';
+            const msg = document.getElementById('withdraw-status-msg');
+            if (msg) msg.textContent = '';
             document.getElementById('withdraw-modal').classList.remove('hidden');
         }
 
@@ -3383,46 +2557,37 @@
             function setWdMsg(text, isErr) {
                 if (msgEl) { msgEl.textContent = text; msgEl.style.color = isErr ? '#f87171' : '#86efac'; }
             }
-            if (activeUser.isGuest) { setWdMsg('Log in to withdraw funds.', true); return; }
-            if (!activeUser.isVerified
-                || !activeUser.kyc?.legalName
-                || !activeUser.kyc?.legalNameVerifiedAt) {
-                setWdMsg('Complete identity verification and confirm your provider-verified legal name before withdrawing.', true);
-                openKycModal('withdrawal');
-                return;
-            }
+            if (activeUser.isGuest || !activeUser.id) { setWdMsg('Log in to withdraw funds.', true); return; }
             const bankSelect = document.getElementById('withdraw-bank');
             const accountInput = document.getElementById('withdraw-account');
             const amountInput = document.getElementById('withdraw-amount');
-            const bankVal = bankSelect?.value || '';
+            const [bankCode, bankName] = (bankSelect?.value || '').split('|');
             const accountNumber = (accountInput?.value || '').trim();
             const amount = Number(amountInput?.value || 0);
-            const [bankCode, bankName] = bankVal.split('|');
             if (!bankCode || !bankName) { setWdMsg('Select your bank.', true); return; }
             if (!/^\d{10}$/.test(accountNumber)) { setWdMsg('Enter a valid 10-digit account number.', true); return; }
-            if (String(activeUser.kyc?.bankCode || '') !== bankCode
-                || activeUser.kyc?.accountNumber !== accountNumber) {
-                setWdMsg('Withdrawals can only be sent to the bank account linked to your verified profile.', true);
-                return;
-            }
             if (!Number.isSafeInteger(amount) || amount < 1000) {
                 setWdMsg('Minimum withdrawal is ₦1,000. Enter a whole-naira amount.', true);
                 return;
             }
-            if (amount > userWalletBalance) { setWdMsg('Amount exceeds your available balance.', true); return; }
-
-            const client = getSupabaseAuthClient();
-            if (!client || !activeUser.id) {
-                setWdMsg('Sign in again before submitting a withdrawal.', true);
+            if (amount > userWalletCashBalance) {
+                setWdMsg('Withdrawals can only use your withdrawable cash balance.', true);
                 return;
             }
+            const resolvedCard = document.getElementById('withdraw-account-card');
+            const accountName = document.getElementById('withdraw-card-acc-name')?.textContent?.trim() || '';
+            if (resolvedCard?.classList.contains('hidden') || !accountName) {
+                setWdMsg('Resolve and confirm the bank account name before withdrawing.', true);
+                return;
+            }
+            const client = getSupabaseAuthClient();
+            if (!client) { setWdMsg('Could not reach the server. Check your connection.', true); return; }
             if (submitBtn) {
                 submitBtn.disabled = true;
                 submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-xs"></i><span>VERIFYING AND SUBMITTING…</span>';
             }
-            setWdMsg('Verifying your account status and bank account name…', false);
-
-            const requestKey = `oddzone-withdrawal-request:${activeUser.id}`;
+            setWdMsg('Verifying your account with Paystack…', false);
+            const requestKey = 'oddzone-withdrawal-request:' + activeUser.id;
             let pendingRequest;
             try {
                 pendingRequest = JSON.parse(localStorage.getItem(requestKey) || 'null');
@@ -3432,8 +2597,9 @@
                 if (submitBtn) submitBtn.disabled = false;
                 return;
             }
-            if (pendingRequest && Number(pendingRequest.amount) !== amount) {
-                setWdMsg('Retry the pending withdrawal with the same amount before starting another request.', true);
+            if (pendingRequest && (Number(pendingRequest.amount) !== amount
+                || pendingRequest.bankCode !== bankCode || pendingRequest.accountNumber !== accountNumber)) {
+                setWdMsg('Retry the pending withdrawal with the same amount and bank details before starting another request.', true);
                 if (submitBtn) submitBtn.disabled = false;
                 return;
             }
@@ -3444,8 +2610,7 @@
                     ? pendingRequest.requestId
                     : createStakeRequestId();
                 if (!pendingRequest || pendingRequest.requestId !== requestId) {
-                    pendingRequest = { requestId, amount };
-                    localStorage.setItem(requestKey, JSON.stringify(pendingRequest));
+                    localStorage.setItem(requestKey, JSON.stringify({ requestId, amount, bankCode, accountNumber }));
                 }
             } catch (error) {
                 console.error('Could not prepare an idempotent withdrawal request:', error);
@@ -3453,33 +2618,35 @@
                 if (submitBtn) submitBtn.disabled = false;
                 return;
             }
-
             try {
-                const { data, error } = await client.functions.invoke('verify-identity', {
-                    body: { action: 'request_withdrawal', amount, request_id: requestId }
+                const { data, error } = await client.functions.invoke('bank-verification', {
+                    body: {
+                        action: 'request_withdrawal',
+                        amount,
+                        request_id: requestId,
+                        bank_code: bankCode,
+                        bank_name: bankName,
+                        account_number: accountNumber
+                    }
                 });
                 if (error || !data?.success || !data.withdrawal?.id) {
                     let message = data?.error || error?.message || 'The server did not confirm the withdrawal request.';
                     try {
                         const response = error?.context;
-                        if (response?.clone) {
-                            const payload = await response.clone().json();
-                            message = payload?.error || message;
-                        }
+                        if (response?.clone) message = (await response.clone().json())?.error || message;
                     } catch (parseError) {
                         console.warn('Could not read withdrawal submission error:', parseError);
                     }
                     throw new Error(message);
                 }
-
                 localStorage.removeItem(requestKey);
                 const record = {
                     bankName,
                     bankCode,
                     accountNumber,
-                    accountName: activeUser.kyc.legalName,
+                    accountName: data.account_name || accountName,
                     amount,
-                    status: data.withdrawal.status || 'Pending',
+                    status: data.withdrawal.status || 'pending',
                     reference: data.withdrawal.reference || requestId,
                     time: new Date().toISOString()
                 };
@@ -3488,7 +2655,7 @@
                 localStorage.setItem(STORAGE_KEYS.withdrawals, JSON.stringify(withdrawals.slice(0, 50)));
                 const transactions = JSON.parse(localStorage.getItem(STORAGE_KEYS.transactions) || '[]');
                 transactions.unshift({
-                    title: `Withdrawal — ${bankName}`,
+                    title: 'Withdrawal — ' + bankName,
                     type: 'withdrawal',
                     amount,
                     detail: new Date().toLocaleString(),
@@ -3497,7 +2664,7 @@
                 localStorage.setItem(STORAGE_KEYS.transactions, JSON.stringify(transactions.slice(0, 100)));
                 await refreshWalletFromServer();
                 renderWalletTransactions();
-                setWdMsg(`₦${amount.toLocaleString()} withdrawal request submitted for review. Reference: ${record.reference}`);
+                setWdMsg('₦' + amount.toLocaleString() + ' withdrawal request submitted for review. Reference: ' + record.reference);
                 setTimeout(() => closeWithdrawModal(), 3000);
             } catch (error) {
                 console.error('Withdrawal request failed:', error);
@@ -3656,8 +2823,7 @@
                 }
 
                 localStorage.removeItem(storageKey);
-                userWalletBalance = balance;
-                updateWalletDisplay();
+                await refreshWalletFromServer();
 
                 selectedGameId = requestGameId;
                 selectedGameTitle = selectedGame?.title || requestGameId;
@@ -3726,8 +2892,7 @@
             }
 
             localStorage.removeItem(storageKey);
-            userWalletBalance = balance;
-            updateWalletDisplay();
+            await refreshWalletFromServer();
             selectedGameId = confirmedGameId;
             selectedGameTitle = game.title;
             selectedGameUrl = game.path;
@@ -3783,8 +2948,7 @@
 
             const gameId = String(data.game_id || '8ball');
             const game = GAME_CATALOG.find(candidate => candidate.id === gameId);
-            userWalletBalance = Number(data.balance);
-            updateWalletDisplay();
+            await refreshWalletFromServer();
             selectedGameId = gameId;
             selectedGameTitle = (game && game.title) || gameId;
             if (game) selectedGameUrl = game.path;
@@ -4702,8 +3866,7 @@
             }
 
             localStorage.removeItem(storageKey);
-            userWalletBalance = balance;
-            updateWalletDisplay();
+            await refreshWalletFromServer();
 
             selectedGameId = POOL_MATCH_GAME;
             selectedGameTitle = '8-Ball Pool';
@@ -4797,7 +3960,7 @@
         // Look up an opponent's display name and avatar.
         //
         // public_profiles, NOT profiles. profiles has an owner-only read policy
-        // for a reason -- it also holds wallet_balance, email and the KYC
+        // for a reason -- it also holds wallet balances and email.
         // fields, so a cross-player read of it would be a data leak.
         // public_profiles carries exactly username + avatar_url and is the one
         // table that is world-readable on purpose.
@@ -7009,7 +6172,6 @@
 
         async function logoutUser() {
             closeSettingsModal();
-            document.getElementById('kyc-modal')?.classList.add('hidden');
             localStorage.removeItem(STORAGE_KEYS.currentUser);
             const client = getSupabaseAuthClient();
             if (client) {
@@ -7262,7 +6424,6 @@
         renderRemoteScores();
         renderLocalScoreLeaderboard();
         renderProfileStats();
-        updateKycUI();
         if (typeof window.loadPendingBets === 'function') {
             window.loadPendingBets();
         }
@@ -7608,8 +6769,7 @@
             switchTab('settings');
         }
 
-        // Fill the Settings tab with the values that must be current at the
-        // moment it is opened (username, theme, sound, KYC, notifications).
+        // Fill the Settings tab with the values that must be current when opened.
         function refreshSettingsTab() {
             const input = document.getElementById('settings-username-input');
             if (input) input.value = activeUser?.name || '';
@@ -7619,7 +6779,6 @@
             updateThemeButtons(currentTheme);
             updateSoundUI();
             updateNotificationUI();
-            updateKycUI();
         }
 
         // Leaving Settings simply goes back to Home: there is no back arrow to
@@ -7731,7 +6890,6 @@
         // ── NOTIFICATIONS CENTER ─────────────────────────────────────────────
         const DEFAULT_NOTIFICATIONS = [
             { id: 'notif-1', title: 'Welcome to OddZone Arena!', desc: 'Practice games for free or stake real Naira in 1v1 skill duels.', time: 'Just now', icon: 'fa-trophy', tone: 'text-amber-400 bg-amber-400/20', read: false },
-            { id: 'notif-2', title: 'Bank Account Verification', desc: 'Verify your BVN against your linked Nigerian bank account to unlock withdrawals.', time: '1h ago', icon: 'fa-shield-halved', tone: 'text-emerald-400 bg-emerald-400/20', read: false },
             { id: 'notif-3', title: '1v1 Custom Challenge Links', desc: 'Create custom duel links, send to friends on WhatsApp or Telegram, and battle!', time: 'Today', icon: 'fa-swords', tone: 'text-cyan-400 bg-cyan-400/20', read: false }
         ];
         let remoteDuelNotifications = [];
@@ -8435,8 +7593,7 @@
                 rememberCustomChallenge(storageKeys, opened.id);
                 localStorage.removeItem(pendingKey);
                 customChallengeServerChallenge = opened;
-                userWalletBalance = balance;
-                updateWalletDisplay();
+                await refreshWalletFromServer();
                 updateCustomChallengeLink();
                 renderActiveChallenges();
 
@@ -9719,20 +8876,6 @@
         window.showGameLoadError = showGameLoadError;
         window.launchGameModule = launchGameModule;
 
-        // KYC entry points. The verification buttons live in the page BODY
-        // (profile card, settings panel, KYC modal header and its submit
-        // button) and use inline onclick handlers. Inline handlers resolve
-        // their names on the GLOBAL object, but every one of these functions is
-        // declared inside this script block, so the names were not on window: every
-        // "Verify BVN" / submit tap threw
-        //   ReferenceError: openKycModal is not defined
-        // and the verification flow could not be started from the UI at all.
-        // Exposing them here is what makes the front end reach the Edge
-        // Function in the first place.
-        window.openKycModal = openKycModal;
-        window.closeKycModal = closeKycModal;
-        window.startBiometricKyc = startBiometricKyc;
-        window.checkBiometricKycStatus = checkBiometricKycStatus;
         window.openWithdrawModal = openWithdrawModal;
 
         // matchmaking.js (an ES module) reads these off window: they are
