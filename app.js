@@ -13,7 +13,7 @@
             let resumePending = false;
             let audioContext = null;
             let listenersBound = false;
-            const storageKey = 'oddzone_intro_played';
+            const storageKey = 'oddzone_intro_played_v2';
 
             function hasPlayed() {
                 if (played) return true;
@@ -86,7 +86,7 @@
                 });
             }
 
-            function resumeAndPlay() {
+            function resumeAndPlay(fromUserGesture = false) {
                 if (playbackStarted || hasPlayed() || isMuted() || !welcomeIsVisible()) return;
                 const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
                 if (!AudioContextConstructor) return;
@@ -97,7 +97,7 @@
                         playJingle(audioContext);
                         return;
                     }
-                    if (resumePending || typeof audioContext.resume !== 'function') return;
+                    if ((resumePending && !fromUserGesture) || typeof audioContext.resume !== 'function') return;
                     resumePending = true;
                     audioContext.resume().then(() => {
                         resumePending = false;
@@ -112,7 +112,7 @@
             }
 
             function unlockAndPlay() {
-                resumeAndPlay();
+                resumeAndPlay(true);
             }
 
             if (hasPlayed() || isMuted()) return;
