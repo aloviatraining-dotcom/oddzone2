@@ -3340,7 +3340,32 @@
          * ══════════════════════════════════════════════════════════════ */
         const POOL_MATCH_GAME = '8ball';
         const POOL_ROOM_STALE_MINUTES = 30;
+        const POOL_TURN_DEADLINE_MS = 30 * 60 * 1000;
         let poolStatusChallengeId = null;
+        let poolTurnCountdownInterval = null;
+
+        function updatePoolTurnCountdowns() {
+            const countdowns = document.querySelectorAll('[data-pool-turn-deadline]');
+            if (!countdowns.length) {
+                clearInterval(poolTurnCountdownInterval);
+                poolTurnCountdownInterval = null;
+                return;
+            }
+            const now = Date.now();
+            countdowns.forEach(countdown => {
+                const deadline = Number(countdown.dataset.poolTurnDeadline);
+                if (!Number.isFinite(deadline)) return;
+                const remainingSeconds = Math.max(0, Math.ceil((deadline - now) / 1000));
+                const minutes = String(Math.floor(remainingSeconds / 60)).padStart(2, '0');
+                const seconds = String(remainingSeconds % 60).padStart(2, '0');
+                countdown.textContent = `${minutes}:${seconds} remaining`;
+                countdown.classList.toggle('text-rose-300', remainingSeconds <= 60);
+                countdown.classList.toggle('text-amber-300', remainingSeconds > 60 && remainingSeconds <= 300);
+            });
+            if (!poolTurnCountdownInterval) {
+                poolTurnCountdownInterval = setInterval(updatePoolTurnCountdowns, 1000);
+            }
+        }
 
         function poolGuestToken() {
             return `g:${activeUser?.id || 'guest'}-${Date.now().toString(36)}`;
@@ -4438,10 +4463,10 @@
                     if (poolIds.length) {
                         const [hostRows, guestRows] = await Promise.all([
                             client.from('pool_matches')
-                                .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,status,pending_winner_seat')
+                                .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,status,pending_winner_seat,turn_started_at,turn_history,created_at')
                                 .in('player_a_challenge_id', poolIds),
                             client.from('pool_matches')
-                                .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,status,pending_winner_seat')
+                                .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,status,pending_winner_seat,turn_started_at,turn_history,created_at')
                                 .in('player_b_challenge_id', poolIds)
                         ]);
                         if (hostRows.error) throw hostRows.error;
@@ -4479,6 +4504,20 @@
                         const poolOpponentName = poolOpponentId
                             ? (opponentNames.get(String(poolOpponentId)) || 'Opponent')
                             : null;
+                        const poolTurnIsActive = poolMatch
+                            && String(poolMatch.status).toLowerCase() === 'active'
+                            && !!poolMatch.player_b_id
+                            && poolMatch.pending_winner_seat == null;
+                        const isYourPoolTurn = poolTurnIsActive && Number(poolMatch.current_turn) === poolSeat;
+                        let poolTurnDeadline = null;
+                        if (isYourPoolTurn) {
+                            const latestTurn = Array.isArray(poolMatch.turn_history)
+                                ? poolMatch.turn_history[poolMatch.turn_history.length - 1]
+                                : null;
+                            const turnStartedAt = poolMatch.turn_started_at || latestTurn?.at || poolMatch.created_at;
+                            const startedAtMs = Date.parse(turnStartedAt || '');
+                            if (Number.isFinite(startedAtMs)) poolTurnDeadline = startedAtMs + POOL_TURN_DEADLINE_MS;
+                        }
                         if (poolMatch && String(poolMatch.status).toLowerCase() !== 'completed') {
                             if (poolMatch.pending_winner_seat != null) {
                                 displayStatus = 'RESULT WAITING';
@@ -4486,7 +4525,7 @@
                             } else if (!poolMatch.player_b_id) {
                                 displayStatus = 'Searching for Opponent';
                                 statusColor = 'text-amber-300';
-                            } else if (Number(poolMatch.current_turn) === poolSeat) {
+                            } else if (isYourPoolTurn) {
                                 displayStatus = 'Your Turn!';
                                 statusColor = 'text-emerald-300 animate-pulse';
                             } else {
@@ -4531,9 +4570,10 @@
 
                         return `<button type="button" data-challenge-id="${String(ch.id)}" data-pool-row="${isPoolRow ? '1' : '0'}" class="w-full text-left flex items-center justify-between gap-3 rounded-xl border ${displayStatus === 'Your Turn!' ? 'border-emerald-300/40 bg-emerald-400/10' : 'border-white/10 bg-cardBg'} px-4 py-3 cursor-pointer hover:bg-white/5 transition touch-manipulation" style="touch-action:manipulation;-webkit-tap-highlight-color:transparent">
                             <div class="min-w-0"><p class="truncate text-xs font-bold">${gameTitle}</p><p class="mt-0.5 text-[10px] text-slate-400">₦${Number(ch.stake).toLocaleString()} stake</p></div>
-                            <span class="shrink-0 text-[10px] font-bold ${statusColor}">${displayStatus}</span>
+                            <span class="shrink-0 text-right"><span class="block text-[10px] font-bold ${statusColor}">${displayStatus}</span>${isYourPoolTurn && poolTurnDeadline != null ? `<span class="block text-[10px] font-semibold tabular-nums text-emerald-200" data-pool-turn-deadline="${poolTurnDeadline}">30:00 remaining</span>` : ''}</span>
                         </button>`;
                     }).join('');
+                    updatePoolTurnCountdowns();
                 })
                 .catch(error => {
                     console.error('Could not render active pool matches:', error);
@@ -6445,10 +6485,10 @@
                     // just label the header and refresh the challenge list.
                     const badge = document.getElementById('arena-mode-badge');
                     if (badge) badge.innerText = won ? 'Match won · result settled' : 'Match finished · result settled';
-                    renderActiveChallenges();
                     // Keep the settled challenge so the result can be reopened.
                     poolStatusChallengeId = event.data.challengeId ? String(event.data.challengeId) : poolStatusChallengeId;
                 }
+                renderActiveChallenges();
                 return;
             }
 

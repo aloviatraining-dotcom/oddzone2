@@ -119,6 +119,10 @@
   #shotTimerHud.low #shotTimerNum{color:#ef6a57}
   #shotTimerHud.mid #shotTimerRing .arc{stroke:#f0a030}
   #shotTimerHud.mid #shotTimerNum{color:#f0a030}
+  #turnDeadlineHud{display:none;align-items:center;justify-content:center;gap:4px;margin:4px auto 0;padding:4px 6px;border:1px solid rgba(255,213,74,.35);border-radius:8px;background:rgba(255,213,74,.08);color:#ffe28a;font:800 8px/1 var(--sans);white-space:nowrap}
+  #turnDeadlineHud.show{display:flex}
+  #turnDeadlineHud.low{border-color:rgba(239,106,87,.55);background:rgba(239,106,87,.12);color:#ef6a57}
+  #turnDeadlineNum{font:900 10px/1 var(--sans);font-variant-numeric:tabular-nums}
   .dial{width:34px;height:34px;flex:none;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff,#d9d9d9);color:#2a1d05;
     display:grid;place-content:center;text-align:center;box-shadow:0 4px 12px rgba(0,0,0,.5);border:2px solid #9aa4b8}
   .dial b{font-size:10px;font-variant-numeric:tabular-nums}
@@ -191,6 +195,9 @@
       <div class="av" id="av0">😎</div><div class="nm" id="nm0">You</div>
       <div class="slots" id="trayL"></div>
       <div class="ms"><i>Shots</i><b id="hudShots">0</b></div>
+      <div id="turnDeadlineHud" role="timer" aria-label="Pool turn deadline">
+        <span>TURN</span><b id="turnDeadlineNum">30:00</b>
+      </div>
       <div id="shotTimerHud" class="hidden" role="timer" aria-label="Shot clock">
         <svg id="shotTimerRing" viewBox="0 0 52 52" aria-hidden="true">
           <circle class="track" cx="26" cy="26" r="22"></circle>
@@ -802,19 +809,35 @@ function updateShotTimerHUD(){
   hud.setAttribute('aria-label',left+' seconds left to shoot');
 }
 
-/* TURN DEADLINE — the server forfeits a turn that sits untouched for 5
+/* TURN DEADLINE — the server forfeits a turn that sits untouched for 30
  * minutes (expire_pool_turn_duels()). This mirrors that clock in the table so
  * the player is warned while they can still act, instead of finding out from a
  * "match lost" notification. The server stays authoritative: the countdown is
  * computed from the row's own start time, not from when this page opened. */
-const TURN_DEADLINE_MS=5*60*1000;
+const TURN_DEADLINE_MS=30*60*1000;
 const TURN_WARNING_AT_MS=60*1000;   // last minute
 let turnDeadlineInterval=null;
 let turnDeadlineAt=0;
 let turnDeadlineWarned=false;
 
+function updateTurnDeadlineHUD(){
+  const hud=$('turnDeadlineHud');
+  const num=$('turnDeadlineNum');
+  if(!hud||!num)return;
+  const visible=TURN_BASED&&asyncState.ready&&state!=='over'&&state!=='wait'
+    &&cur===TURN_SEAT&&!turnSaveInProgress&&turnDeadlineAt>0;
+  hud.classList.toggle('show',visible);
+  if(!visible)return;
+  const remainingSeconds=Math.max(0,Math.ceil((turnDeadlineAt-Date.now())/1000));
+  const minutes=String(Math.floor(remainingSeconds/60)).padStart(2,'0');
+  const seconds=String(remainingSeconds%60).padStart(2,'0');
+  num.textContent=minutes+':'+seconds;
+  hud.classList.toggle('low',remainingSeconds<=TURN_WARNING_AT_MS/1000);
+}
+
 async function syncTurnDeadline(){
   if(!TURN_BASED||!poolOwnChallengeId)return;
+  turnDeadlineAt=0;
   const sb=getSB();if(!sb)return;
   try{
     const{data,error}=await sb.rpc('pool_turn_deadline',{p_challenge_id:String(SOLO_MATCH_ID||poolOwnChallengeId)});
@@ -829,13 +852,15 @@ async function syncTurnDeadline(){
 }
 
 function startTurnDeadlineWatch(){
-  if(!TURN_BASED)return;
+  if(!TURN_BASED||cur!==TURN_SEAT||state==='over'||state==='wait')return;
   stopTurnDeadlineWatch();
   if(!turnDeadlineAt)turnDeadlineAt=Date.now()+TURN_DEADLINE_MS;
   turnDeadlineWarned=false;
+  updateTurnDeadlineHUD();
   turnDeadlineInterval=setInterval(()=>{
     if(state==='over'||turnSaveInProgress){stopTurnDeadlineWatch();return;}
     const left=turnDeadlineAt-Date.now();
+    updateTurnDeadlineHUD();
     if(left<=TURN_WARNING_AT_MS&&!turnDeadlineWarned){
       turnDeadlineWarned=true;
       // Warn once, while the turn can still be played.
@@ -854,6 +879,7 @@ function startTurnDeadlineWatch(){
 function stopTurnDeadlineWatch(){
   clearInterval(turnDeadlineInterval);
   turnDeadlineInterval=null;
+  $('turnDeadlineHud')?.classList.remove('show','low');
 }
 
 /* Starts the strict 1-minute clock. Called from shoot(), on the player's very
@@ -1622,6 +1648,7 @@ function finishPoolReplay(){
   // Skip/completion uncovers the board: the 50 s ring starts now, never during
   // the replay itself.
   resumePendingShotTimer();
+  void syncTurnDeadline().then(()=>startTurnDeadlineWatch());
 }
 function advancePoolReplay(){
   if(!replayPlayback)return;
@@ -1889,6 +1916,7 @@ function resumeSavedTurnAfterCheck(){
     updateHud();
     turnBasedNames();
     armShotTimer(true);
+    void syncTurnDeadline().then(()=>startTurnDeadlineWatch());
     asyncRunBanner('Your Turn! Take your shot');
   }catch(e){ console.warn('[8-ball] could not resume the saved turn:',e); }
 }
@@ -3084,7 +3112,7 @@ async function startSoloBackedAsyncMatch(){
     setPowerUI(0);updateHud();renderSlots();
     // This player's shot: 50 s to take it, or the turn passes automatically.
     armShotTimer(true);
-    // And the 5-minute deadline for the whole turn, mirrored from the server.
+    // And the 30-minute deadline for the whole turn, mirrored from the server.
     void syncTurnDeadline().then(()=>startTurnDeadlineWatch());
     toast('Your turn — continue the saved table',2800);
   }
