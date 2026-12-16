@@ -88,7 +88,7 @@ end $$;
 -- a double match. FOR UPDATE SKIP LOCKED makes exactly one of them win the claim
 -- and the other move on.
 -- ═══════════════════════════════════════════════════════════════════════════
-create function public.claim_duel_opponent(p_challenge_id text)
+create or replace function public.claim_duel_opponent(p_challenge_id text)
 returns jsonb
 language plpgsql
 security definer

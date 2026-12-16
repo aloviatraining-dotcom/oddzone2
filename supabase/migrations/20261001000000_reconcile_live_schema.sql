@@ -114,6 +114,7 @@ alter table public.bets
 -- never be client-settable -- so it is deliberately absent from that insert and
 -- defaults to false here.
 
+drop function if exists public.ensure_profile(text, text);
 create or replace function public.ensure_profile(p_username text, p_email text)
 returns bigint
 language plpgsql
@@ -145,6 +146,7 @@ grant execute on function public.ensure_profile(text, text) to authenticated;
 -- The client calls this after any server-side money movement so the displayed
 -- balance cannot drift from the stored one.
 
+drop function if exists public.wallet_balance();
 create or replace function public.wallet_balance()
 returns bigint
 language sql
@@ -167,6 +169,7 @@ grant execute on function public.wallet_balance() to authenticated;
 -- happens here, under a row lock, in the same transaction as the challenge row:
 -- either both happen or neither does.
 
+drop function if exists public.open_duel(text, bigint, bigint);
 create or replace function public.open_duel(
   p_game_id text,
   p_stake   bigint,
@@ -314,6 +317,7 @@ grant execute on function public.open_duel(text, bigint, bigint) to authenticate
 -- and both get paid. FOR UPDATE SKIP LOCKED makes the second caller move on to
 -- the next row instead, so a challenge can only ever be claimed once.
 
+drop function if exists public.settle_duel(text, bigint);
 create or replace function public.settle_duel(
   p_challenge_id text,
   p_score        bigint
@@ -580,6 +584,7 @@ grant execute on function public.settle_duel(text, bigint) to authenticated;
 -- while the server balance did not and the money vanished on the next reload.
 -- It is credited here instead. 20% is retained as a cancellation fee.
 
+drop function if exists public.cancel_duel(text);
 create or replace function public.cancel_duel(p_challenge_id text)
 returns jsonb
 language plpgsql
@@ -647,6 +652,7 @@ grant execute on function public.cancel_duel(text) to authenticated;
 -- refuses any challenge that is not the caller's own, is not still queued, and
 -- has no opponent, so it cannot be used to drain someone else's stake.
 
+drop function if exists public.tie_duel(text);
 create or replace function public.tie_duel(p_challenge_id text)
 returns jsonb
 language plpgsql
@@ -746,6 +752,7 @@ grant execute on function public.tie_duel(text) to authenticated;
 -- and the whole payout goes to the opponent who was waiting. The caller gives
 -- up the money, so it cannot be used against them.
 
+drop function if exists public.forfeit_duel(text);
 create or replace function public.forfeit_duel(p_challenge_id text)
 returns jsonb
 language plpgsql
@@ -841,6 +848,7 @@ grant execute on function public.forfeit_duel(text) to authenticated;
 -- Paystack whether the money actually arrived. It is NOT granted to the browser
 -- role on purpose -- the client must not be able to mint a balance.
 
+drop function if exists public.record_deposit(bigint, text);
 create or replace function public.record_deposit(
   p_amount    bigint,
   p_reference text
@@ -903,6 +911,7 @@ revoke all on function public.record_deposit(bigint, text) from public;
 -- still calls cancel_duel() to collect the 80% refund, or support sorts it out.
 -- Deleting them here would destroy the audit trail on a financial table, and
 -- deleting with no refund would quietly take a player's money.
+drop function if exists public.expire_stale_challenges(integer);
 create or replace function public.expire_stale_challenges(p_max_age_minutes integer default 360)
 returns bigint
 language plpgsql

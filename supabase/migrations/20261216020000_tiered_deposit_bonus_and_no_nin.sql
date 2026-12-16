@@ -666,6 +666,10 @@ revoke all on function public.request_withdrawal(uuid, uuid, bigint, text, text,
 grant execute on function public.request_withdrawal(uuid, uuid, bigint, text, text, text, text)
   to service_role;
 
+drop policy if exists profiles_update_safe on public.profiles;
+drop policy if exists profiles_update_own on public.profiles;
+drop policy if exists "profiles_update" on public.profiles;
+
 alter table public.profiles enable row level security;
 revoke update on public.profiles from public, anon, authenticated;
 grant update (username, email, avatar_url) on public.profiles to authenticated;
@@ -681,5 +685,10 @@ alter table public.profiles
   drop column if exists legal_name,
   drop column if exists verified_legal_name,
   drop column if exists legal_name_verified_at;
+
+create policy profiles_update_own on public.profiles
+  for update to authenticated
+  using (id = auth.uid())
+  with check (id = auth.uid());
 
 commit;

@@ -3040,8 +3040,19 @@ async function startSoloBackedAsyncMatch(){
     const args=TURN_SEAT===0
       ?{p_challenge_id:SOLO_MATCH_ID,p_state:snapshot([])}
       :{p_challenge_id:SOLO_MATCH_ID};
-    const{data,error}=await sb.rpc(rpcName,args);
-    if(error)throw error;
+    let data=null;
+    const joinAttempts=TURN_SEAT===1?8:1;
+    for(let attempt=0;attempt<joinAttempts;attempt++){
+      const result=await sb.rpc(rpcName,args);
+      if(!result.error){data=result.data;break;}
+      const roomNotReady=TURN_SEAT===1
+        &&/No active pool duel was found/i.test(String(result.error.message||''));
+      if(!roomNotReady)throw result.error;
+      if(attempt===joinAttempts-1){
+        throw new Error('The pool duel is still initializing. Wait a moment, then reopen it.');
+      }
+      await new Promise(resolve=>setTimeout(resolve,250+attempt*150));
+    }
     if(!data||!data.state||!Array.isArray(data.state.balls)){
       throw new Error('The saved pool table could not be loaded.');
     }
