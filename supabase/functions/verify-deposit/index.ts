@@ -132,45 +132,28 @@ serve(async (req: Request) => {
       );
     }
 
-    // A reference can only ever be credited once. record_deposit() is
-    // idempotent per call, so guard duplicates here.
+    // Let the RPC be the single source of truth for idempotency. It can also
+    // reconcile a verified cash-only ledger row from an older deployment by
+    // adding the missing bonus without crediting the principal twice.
     const service = createClient(supabaseUrl, serviceKey);
-    const { data: existing, error: existingErr } = await service
-      .from("transactions")
-      .select("id, user_id, amount, bonus_amount, bonus_tier")
-      .eq("reference", reference)
-      .maybeSingle();
+    const { data: credit, error: creditErr } = await service.rpc("record_deposit", {
+      p_user_id: userId,
+      p_amount: paidNaira,
+      p_reference: reference,
+      p_bonus_tier: bonusTier,
+    });
 
-    if (existingErr) {
-      return json({ error: "Could not check whether this payment was already credited." }, 500);
+    if (creditErr) {
+      return json({ error: creditErr.message }, 500);
     }
-
-    let bonusCredited = 0;
-    let alreadyCredited = false;
-    if (existing) {
-      if (existing.user_id !== userId) {
-        return json({ error: "This payment was already credited to another account." }, 409);
-      }
-      if (Number(existing.amount) !== paidNaira || String(existing.bonus_tier || "standard") !== bonusTier) {
-        return json({ error: "This payment reference was credited with different payment details." }, 409);
-      }
-      bonusCredited = Number(existing.bonus_amount || 0);
-      alreadyCredited = true;
-    } else {
-      // This callback path is also the synchronous fallback when Paystack's
-      // webhook hasn't arrived. record_deposit() is idempotent by reference.
-      const { data, error: creditErr } = await service.rpc("record_deposit", {
-        p_user_id: userId,
-        p_amount: paidNaira,
-        p_reference: reference,
-        p_bonus_tier: bonusTier,
-      });
-
-      if (creditErr) {
-        return json({ error: creditErr.message }, 500);
-      }
-      bonusCredited = Number(data?.bonus_credited || 0);
+    if (!isRecord(credit) || Number(credit.credited) !== paidNaira) {
+      return json({ error: "The deposit credit service returned an invalid result." }, 500);
     }
+    const bonusCredited = Number(credit.bonus_credited ?? 0);
+    if (!Number.isSafeInteger(bonusCredited) || bonusCredited < 0) {
+      return json({ error: "The deposit credit service returned an invalid bonus amount." }, 500);
+    }
+    const alreadyCredited = Boolean(credit.already_credited);
 
     const { data: wallet, error: walletError } = await service
       .from("profiles")
