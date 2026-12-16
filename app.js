@@ -2497,52 +2497,119 @@
             return { success: true, account_name: String(data.data.account_name) };
         }
 
+        const FALLBACK_PAYSTACK_BANKS = [
+            { code: '044', name: 'Access Bank' },
+            { code: '058', name: 'GTBank' },
+            { code: '011', name: 'First Bank' },
+            { code: '033', name: 'UBA' },
+            { code: '057', name: 'Zenith Bank' },
+            { code: '221', name: 'Stanbic IBTC' },
+            { code: '232', name: 'Sterling Bank' },
+            { code: '070', name: 'Fidelity Bank' },
+            { code: '214', name: 'FCMB' },
+            { code: '035', name: 'Wema Bank' },
+            { code: '076', name: 'Polaris Bank' },
+            { code: '032', name: 'Union Bank' },
+            { code: '050', name: 'Ecobank' },
+            { code: '999992', name: 'OPay' },
+            { code: '999991', name: 'PalmPay' },
+            { code: '090267', name: 'Kuda Bank' },
+            { code: '50515', name: 'Moniepoint MFB' }
+        ];
         let livePaystackBanks = null;
         let bankListLoadPromise = null;
-        async function loadPaystackBankOptions(preferredBankCode = '') {
-            const select = document.getElementById('withdraw-bank');
-            if (!select) return;
-            if (!livePaystackBanks) {
-                if (!bankListLoadPromise) {
-                    bankListLoadPromise = (async () => {
-                        const client = getSupabaseAuthClient();
-                        if (!client) throw new Error('Bank lookup is unavailable. Check your connection.');
-                        const { data, error } = await client.functions.invoke('bank-verification', {
-                            body: { action: 'get_banks' }
-                        });
-                        if (error || !data?.success || !Array.isArray(data.data) || !data.data.length) {
-                            let message = data?.error || error?.message || 'Could not load the bank list.';
-                            try {
-                                const response = error?.context;
-                                if (response?.clone) message = (await response.clone().json())?.error || message;
-                            } catch (parseError) {
-                                console.warn('Could not parse bank-list error:', parseError);
-                            }
-                            throw new Error(message);
-                        }
-                        livePaystackBanks = data.data
-                            .filter(bank => bank && /^\d{2,8}$/.test(String(bank.code)) && String(bank.name || '').trim())
-                            .map(bank => ({ code: String(bank.code), name: String(bank.name).trim() }));
-                        if (!livePaystackBanks.length) throw new Error('The bank provider returned no usable banks.');
-                    })();
-                }
-                try {
-                    await bankListLoadPromise;
-                } catch (error) {
-                    bankListLoadPromise = null;
-                    throw error;
-                } finally {
-                    if (livePaystackBanks) bankListLoadPromise = null;
-                }
-            }
+        let bankListLastAttemptAt = 0;
+        const BANK_LIST_RETRY_INTERVAL_MS = 60000;
+
+        function normalizePaystackBankList(response) {
+            const candidates = [
+                response?.banks,
+                response?.data?.banks,
+                response?.data?.data?.banks,
+                response?.data?.data,
+                response?.data,
+                response
+            ];
+            const items = candidates.filter(Array.isArray).flat();
+            const seenCodes = new Set();
+            return items.reduce((banks, item) => {
+                if (!item || typeof item !== 'object' || item.active === false) return banks;
+                const name = String(item.name ?? item.bank_name ?? '').trim();
+                const code = String(item.code ?? item.bank_code ?? '').trim();
+                if (!name || !/^\d{2,8}$/.test(code) || seenCodes.has(code)) return banks;
+                seenCodes.add(code);
+                banks.push({ code, name });
+                return banks;
+            }, []);
+        }
+
+        function mergePaystackBankLists(primary, fallback) {
+            const banksByCode = new Map();
+            [...primary, ...fallback].forEach(bank => {
+                if (!banksByCode.has(bank.code)) banksByCode.set(bank.code, bank);
+            });
+            return Array.from(banksByCode.values());
+        }
+
+        function renderPaystackBankOptions(select, banks, preferredBankCode = '') {
             const previousCode = (select.value || '').split('|')[0];
             const wantedCode = String(preferredBankCode || previousCode || '').trim();
             const fragment = document.createDocumentFragment();
             fragment.appendChild(new Option('Select your bank', ''));
-            livePaystackBanks.forEach(bank => fragment.appendChild(new Option(bank.name, bank.code + '|' + bank.name)));
+            banks.forEach(bank => fragment.appendChild(new Option(bank.name, bank.code + '|' + bank.name)));
             select.replaceChildren(fragment);
-            const match = livePaystackBanks.find(bank => bank.code === wantedCode);
+            const match = banks.find(bank => bank.code === wantedCode);
             if (match) select.value = match.code + '|' + match.name;
+        }
+
+        async function loadPaystackBankOptions(preferredBankCode = '') {
+            const select = document.getElementById('withdraw-bank');
+            if (!select) return;
+            renderPaystackBankOptions(select, livePaystackBanks || FALLBACK_PAYSTACK_BANKS, preferredBankCode);
+            if (livePaystackBanks) return;
+
+            if (!bankListLoadPromise && Date.now() - bankListLastAttemptAt < BANK_LIST_RETRY_INTERVAL_MS) return;
+            if (!bankListLoadPromise) {
+                bankListLastAttemptAt = Date.now();
+                bankListLoadPromise = (async () => {
+                    const client = getSupabaseAuthClient();
+                    if (!client) throw new Error('Bank lookup is unavailable. Check your connection.');
+                    let timeoutId;
+                    let result;
+                    try {
+                        result = await Promise.race([
+                            client.functions.invoke('bank-verification', { body: { action: 'get_banks' } }),
+                            new Promise((_, reject) => {
+                                timeoutId = setTimeout(() => reject(new Error('Bank list lookup timed out.')), 10000);
+                            })
+                        ]);
+                    } finally {
+                        clearTimeout(timeoutId);
+                    }
+                    const fetchedBanks = normalizePaystackBankList(result.data);
+                    if (!fetchedBanks.length && result.error) {
+                        let message = result.data?.error || result.error.message || 'Could not load the bank list.';
+                        try {
+                            const response = result.error?.context;
+                            if (response?.clone) message = (await response.clone().json())?.error || message;
+                        } catch (parseError) {
+                            console.warn('Could not parse bank-list error:', parseError);
+                        }
+                        throw new Error(message);
+                    }
+                    if (!fetchedBanks.length) throw new Error('The bank provider returned no usable banks.');
+                    livePaystackBanks = mergePaystackBankLists(fetchedBanks, FALLBACK_PAYSTACK_BANKS);
+                })();
+            }
+
+            try {
+                await bankListLoadPromise;
+            } catch (error) {
+                console.warn('Using the built-in Nigerian bank list:', error);
+            } finally {
+                bankListLoadPromise = null;
+                renderPaystackBankOptions(select, livePaystackBanks || FALLBACK_PAYSTACK_BANKS, preferredBankCode);
+            }
         }
 
         let resolveAccountDebounce = null;

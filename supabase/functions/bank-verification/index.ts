@@ -52,7 +52,7 @@ async function readPaystackResponse(response: Response): Promise<PaystackRespons
 
 serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
-    return new Response(null, { status: 204, headers: corsHeaders });
+    return new Response(null, { status: 200, headers: corsHeaders });
   }
   if (req.method !== "GET" && req.method !== "POST") {
     return json({ success: false, error: "Method not allowed." }, 405);
