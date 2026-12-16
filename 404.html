@@ -26,7 +26,7 @@
          https://<user>.github.io/OddZone-Bet/, so "/manifest.json" would
          resolve against the host root, miss the project directory and 404,
          leaving the app uninstallable as a PWA. -->
-    <link rel="manifest" href="manifest.json">
+    <link rel="manifest" href="./manifest.json">
     <meta name="theme-color" content="#7c4dff">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -968,11 +968,13 @@
                             </div>
                             <span id="settings-notif-status-badge" class="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300">ENABLED</span>
                         </div>
-                        <p class="text-[11px] text-slate-400">Receive alerts when 1v1 challenges finish and opponent scores arrive.</p>
-                        <button type="button" id="settings-notif-btn" onclick="toggleSettingsNotifications()" class="w-full rounded-xl border border-white/10 bg-darkBg py-2.5 text-xs font-bold text-slate-200 transition hover:border-fuchsia-400 flex items-center justify-center gap-2">
+                        <p class="text-[11px] text-slate-400">Get match updates on your device, even when OddZone is closed.</p>
+                        <button type="button" id="settings-notif-btn" aria-pressed="false" onclick="toggleSettingsNotifications()" class="w-full rounded-xl border border-white/10 bg-darkBg py-2.5 text-xs font-bold text-slate-200 transition hover:border-fuchsia-400 flex items-center justify-center gap-2">
                             <i id="settings-notif-icon" class="fa-solid fa-bell"></i>
-                            <span id="settings-notif-btn-text">Match Alerts: Enabled</span>
+                            <span id="settings-notif-btn-text">Enable Match Notifications</span>
                         </button>
+                        <p id="settings-notif-ios-help" class="hidden text-[10px] leading-4 text-amber-200">On iPhone, tap Share -> Add to Home Screen, then open OddZone from your Home Screen to enable match alerts.</p>
+                        <p id="settings-notif-feedback" class="hidden text-[11px] leading-4" role="status" aria-live="polite"></p>
                     </div>
 
                     <!-- Legal & Information Menu List -->
