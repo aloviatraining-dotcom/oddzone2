@@ -1357,8 +1357,8 @@
                     <div class="w-14 h-14 rounded-2xl bg-amber-400/20 text-amber-300 flex items-center justify-center text-2xl border border-amber-400/30 mb-3 shadow-lg shadow-amber-400/20">
                         <i class="fa-solid fa-triangle-exclamation"></i>
                     </div>
-                    <h3 class="text-lg font-bold text-white">Submit Your Score?</h3>
-                    <p class="text-xs text-slate-300 mt-1.5 leading-5 max-w-xs">
+                    <h3 id="stake-exit-confirm-title" class="text-lg font-bold text-white">Submit Your Score?</h3>
+                    <p id="stake-exit-confirm-copy" class="text-xs text-slate-300 mt-1.5 leading-5 max-w-xs">
                         Are you sure you want to finish and submit your score?
                     </p>
                     <div class="my-4 p-3 rounded-xl border border-white/10 bg-cardBg w-full max-w-xs">
@@ -1367,11 +1367,15 @@
                         <span class="text-[10px] text-slate-400 block mt-0.5">This score will enter the 1v1 matchmaking pool</span>
                     </div>
                     <div class="flex flex-col gap-2.5 w-full max-w-xs">
-                        <button type="button" onclick="confirmSubmitStakeScore()" class="w-full py-3.5 bg-gradient-to-r from-amber-400 to-orange-500 font-extrabold text-[#1a0e00] rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-orange-500/20 transition hover:brightness-110">
+                        <button type="button" id="stake-exit-submit-btn" onclick="confirmSubmitStakeScore()" class="w-full py-3.5 bg-gradient-to-r from-amber-400 to-orange-500 font-extrabold text-[#1a0e00] rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-orange-500/20 transition hover:brightness-110">
                             <i class="fa-solid fa-check"></i>
                             <span>Submit Score Now</span>
                         </button>
-                        <button type="button" onclick="closeStakeExitConfirm()" class="w-full py-3 bg-white/10 hover:bg-white/15 text-white rounded-xl text-xs font-bold transition">
+                        <button type="button" id="stake-exit-lobby-btn" onclick="forceExitToLobby()" class="w-full py-3 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/20 text-cyan-100 rounded-xl text-xs font-bold transition">
+                            <i class="fa-solid fa-house mr-1"></i>
+                            <span id="stake-exit-lobby-label">Exit to Lobby &amp; Submit Score</span>
+                        </button>
+                        <button type="button" id="stake-exit-keep-btn" onclick="closeStakeExitConfirm()" class="w-full py-3 bg-white/10 hover:bg-white/15 text-white rounded-xl text-xs font-bold transition">
                             Keep Playing
                         </button>
                     </div>

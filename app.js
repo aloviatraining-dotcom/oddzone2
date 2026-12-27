@@ -6123,6 +6123,7 @@
                 const challenge = activeStakeChallenge;
                 challenge.score = score;
                 challenge.status = 'queued';
+                challenge.finalizationInFlight = true;
 
                 // Close game, open matchmaking modal
                 closeGameArena();
@@ -6160,7 +6161,7 @@
                 // freely editable in DevTools. settle_duel() does all of it in
                 // one locked, server-side transaction.
                 const client = getSupabaseAuthClient();
-                if (client && activeUser.id) {
+                if (client && activeUser?.id) {
                     let settled = null;
                     const submittedScore = Number.isSafeInteger(challenge.finalScore)
                         ? challenge.finalScore
@@ -6189,6 +6190,26 @@
                             subEl.textContent = 'We could not confirm your final score. Your saved score and stake are safe — retry submission when connected.';
                         }
                         if (retryBtn) retryBtn.classList.remove('hidden');
+                        if (challenge.finalizationDetached) {
+                            if (mm) mm.classList.remove('hidden');
+                            if (homeBtn) homeBtn.classList.remove('hidden');
+                        }
+                    } finally {
+                        challenge.finalizationInFlight = false;
+                    }
+
+                    if (settled?.matched && challenge.finalizationDetached) {
+                        activeStakeChallenge = null;
+                        await refreshWalletFromServer();
+                        try {
+                            await refreshPracticeXpFromServer();
+                        } catch (error) {
+                            console.warn('Duel settled, but practice XP could not be refreshed:', error);
+                            setPracticeSyncStatus('Duel settled, but practice XP could not be refreshed. It will sync next time.', true);
+                        }
+                        renderActiveChallenges();
+                        renderDashboardScores();
+                        return;
                     }
 
                     if (settled && settled.matched) {
@@ -6258,10 +6279,15 @@
                         if (wasSolo && cancelBtn) cancelBtn.classList.remove('hidden');
                     }
                 }
-                if (!client && retryBtn) {
+                if (!client || !activeUser?.id) {
+                    challenge.finalizationInFlight = false;
                     if (titleEl) titleEl.textContent = 'Score Not Submitted';
                     if (subEl) subEl.textContent = 'Could not reach the server to submit your score. Your saved score and stake are safe — retry when connected.';
-                    retryBtn.classList.remove('hidden');
+                    if (retryBtn) retryBtn.classList.remove('hidden');
+                    if (challenge.finalizationDetached) {
+                        if (mm) mm.classList.remove('hidden');
+                        if (homeBtn) homeBtn.classList.remove('hidden');
+                    }
                 }
                 renderActiveChallenges();
                 renderDashboardScores();
@@ -6448,6 +6474,7 @@
                 button.disabled = true;
                 button.textContent = 'Submitting…';
             }
+            challenge.finalizationDetached = false;
             activeTimedMatch = { mode: 'stake', gameId: challenge.gameId, completed: false };
             try {
                 await finishTimedMatch(score);
@@ -6502,11 +6529,49 @@
         }
 
         function handleArenaCloseClick() {
-            if (activeTimedMatch && activeTimedMatch.mode === 'stake') {
-                if (!isGamePaused) toggleInGamePause();
+            const challenge = activeStakeChallenge;
+            const isPoolMatch = activeTimedMatch?.gameId === '8ball' || challenge?.gameId === '8ball';
+            const finalizing = Boolean(
+                challenge?.finalizationInFlight
+                || (activeTimedMatch?.mode === 'stake'
+                    && (activeTimedMatch.ending || activeTimedMatch.completed))
+            );
+            if (activeTimedMatch?.mode === 'stake' || challenge?.finalizationInFlight) {
+                if (isPoolMatch) {
+                    if (!isGamePaused) toggleInGamePause();
+                    const scoreEl = document.getElementById('stake-exit-score');
+                    if (scoreEl) scoreEl.textContent = Number(readActiveGameScore()).toLocaleString();
+                    document.getElementById('stake-exit-submit-btn')?.classList.remove('hidden');
+                    document.getElementById('stake-exit-keep-btn')?.classList.remove('hidden');
+                    document.getElementById('stake-exit-lobby-btn')?.classList.add('hidden');
+                    document.getElementById('stake-exit-confirm-title').textContent = 'Submit Your Score?';
+                    document.getElementById('stake-exit-confirm-copy').textContent =
+                        'Are you sure you want to finish and submit your score?';
+                    document.getElementById('stake-exit-confirm-modal')?.classList.remove('hidden');
+                    return;
+                }
+                if (!finalizing && activeTimedMatch && !isGamePaused) toggleInGamePause();
                 const scoreEl = document.getElementById('stake-exit-score');
-                const curScore = readActiveGameScore();
+                const curScore = finalizing
+                    ? (challenge?.finalScore ?? activeGameScore)
+                    : readActiveGameScore();
                 if (scoreEl) scoreEl.textContent = Number(curScore).toLocaleString();
+                const title = document.getElementById('stake-exit-confirm-title');
+                const copy = document.getElementById('stake-exit-confirm-copy');
+                const submitButton = document.getElementById('stake-exit-submit-btn');
+                const keepButton = document.getElementById('stake-exit-keep-btn');
+                const lobbyButton = document.getElementById('stake-exit-lobby-btn');
+                const lobbyLabel = document.getElementById('stake-exit-lobby-label');
+                if (title) title.textContent = finalizing ? 'Score Is Finalizing' : 'Submit Your Score?';
+                if (copy) copy.textContent = finalizing
+                    ? 'Your final score is being submitted. You can leave for the lobby while processing continues.'
+                    : 'Finish this run and submit your current score, or keep playing.';
+                if (submitButton) submitButton.classList.toggle('hidden', finalizing);
+                if (keepButton) keepButton.classList.toggle('hidden', finalizing);
+                if (lobbyButton) lobbyButton.classList.toggle('hidden', isPoolMatch);
+                if (lobbyLabel) lobbyLabel.textContent = finalizing
+                    ? 'Exit to Lobby'
+                    : 'Exit to Lobby & Submit Score';
                 document.getElementById('stake-exit-confirm-modal')?.classList.remove('hidden');
             } else {
                 // A free or practice run that is still going has a score worth
@@ -6527,14 +6592,45 @@
 
         function closeStakeExitConfirm() {
             document.getElementById('stake-exit-confirm-modal')?.classList.add('hidden');
-            if (isGamePaused) toggleInGamePause();
+            if (isGamePaused && (activeTimedMatch?.gameId === '8ball' || !activeTimedMatch?.ending)) {
+                toggleInGamePause();
+            }
         }
 
         function confirmSubmitStakeScore() {
             document.getElementById('stake-exit-confirm-modal')?.classList.add('hidden');
-            if (isGamePaused) isGamePaused = false;
+            const isPoolMatch = activeTimedMatch?.gameId === '8ball'
+                || activeStakeChallenge?.gameId === '8ball';
+            if (isPoolMatch) {
+                if (isGamePaused) isGamePaused = false;
+                endTimedMatch();
+                return;
+            }
+            if (activeTimedMatch?.ending || activeStakeChallenge?.finalizationInFlight) {
+                forceExitToLobby();
+                return;
+            }
+            if (isGamePaused) toggleInGamePause();
             endTimedMatch();
         }
+
+        function forceExitToLobby() {
+            const challenge = activeStakeChallenge;
+            if (activeTimedMatch?.gameId === '8ball' || challenge?.gameId === '8ball') return;
+            if (challenge) challenge.finalizationDetached = true;
+            document.getElementById('stake-exit-confirm-modal')?.classList.add('hidden');
+
+            if (activeTimedMatch?.mode === 'stake'
+                && !activeTimedMatch.ending
+                && !activeTimedMatch.completed) {
+                endTimedMatch();
+            }
+
+            closeGameArena();
+            switchTab('home');
+            renderActiveChallenges();
+        }
+        window.forceExitToLobby = forceExitToLobby;
 
         function goToHomeFromMatchmaking() {
             closeMatchmakingModal();
@@ -6556,9 +6652,12 @@
             gameLaunchToken++;
             clearInterval(matchTimerInterval);
             clearTimeout(matchFinishFallback);
+            clearTimeout(gameRestartTimer);
+            clearTimeout(gameOverBannerTimer);
             activeTimedMatch = null;
             pendingTimedMatchMode = null;
             isGamePaused = false;
+            pauseStartedAt = 0;
             // The arena is gone: the banner (and its countdown) belongs to the
             // lobby, not to a table the player has left.
             stopPoolTurnCountdown();
@@ -6623,6 +6722,7 @@
             const fromModule = !!gameFrame?.contentWindow && event.source === gameFrame.contentWindow;
             const fromExternal = !!extFrame?.contentWindow && event.source === extFrame.contentWindow;
             if (!fromModule && !fromExternal) return;
+            if (document.getElementById('game-arena-modal')?.classList.contains('hidden')) return;
 
         if (event.data.type === 'oddzone:pool-check-status') {
                 clearInterval(matchTimerInterval);
