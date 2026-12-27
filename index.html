@@ -1217,8 +1217,9 @@
                     <div id="mr-outcome-icon" class="w-20 h-20 mx-auto rounded-full bg-black/40 border-4 border-slate-700 flex items-center justify-center mb-4 shadow-xl z-10 relative">
                         <i class="fa-solid fa-minus text-3xl text-slate-400"></i>
                     </div>
+                    <span id="mr-outcome-badge" class="inline-flex items-center rounded-full border border-slate-300/40 bg-slate-500/20 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-slate-200 mb-2 relative z-10">RESULT</span>
                     <h2 id="mr-outcome-title" class="text-2xl font-black text-white uppercase tracking-wider relative z-10">Match Result</h2>
-                    <p id="mr-outcome-amount" class="text-lg font-bold text-slate-400 mt-1 relative z-10">₦0</p>
+                    <p id="mr-outcome-amount" class="text-sm font-bold text-slate-300 mt-1.5 relative z-10">₦0</p>
                 </div>
 
                 <div class="px-6 py-6 space-y-5">
@@ -1284,6 +1285,34 @@
                     <button type="button" onclick="createMatchFromAllChallenges()" class="w-full rounded-xl bg-gradient-to-r from-amber-400 via-orange-500 to-pink-500 py-3 text-xs font-extrabold text-[#1a0e00] transition hover:brightness-110">
                         <i class="fa-solid fa-plus mr-1"></i> Create New Match
                     </button>
+                </div>
+            </section>
+        </div>
+
+        <div id="challenge-entry-modal" class="fixed inset-0 z-[80] hidden items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+            onclick="if(event.target===this)cancelChallengeEntry()">
+            <section role="dialog" aria-modal="true" aria-labelledby="challenge-entry-title"
+                class="w-full max-w-sm rounded-2xl border border-white/10 bg-cardBg p-5 shadow-2xl">
+                <div class="mb-4 flex items-start justify-between gap-3">
+                    <div>
+                        <p class="text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-300">Match confirmation</p>
+                        <h2 id="challenge-entry-title" class="mt-1 text-lg font-extrabold text-white">Enter this challenge?</h2>
+                    </div>
+                    <button type="button" onclick="cancelChallengeEntry()" class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/5 text-slate-300 hover:bg-white/10" aria-label="Cancel challenge entry">
+                        <i class="fa-solid fa-xmark"></i>
+                    </button>
+                </div>
+                <div class="space-y-3 rounded-xl border border-white/10 bg-black/20 p-4 text-xs">
+                    <div class="flex justify-between gap-3"><span class="text-slate-400">Game</span><strong id="challenge-entry-game" class="text-right text-white">Arcade Game</strong></div>
+                    <div class="flex justify-between gap-3"><span class="text-slate-400">Stake</span><strong id="challenge-entry-stake" class="text-right text-amber-200">₦0</strong></div>
+                    <div class="flex justify-between gap-3"><span class="text-slate-400">Opponent</span><strong id="challenge-entry-opponent" class="text-right text-white">No opponent yet</strong></div>
+                    <div class="flex justify-between gap-3"><span class="text-slate-400">Status</span><strong id="challenge-entry-status" class="text-right text-cyan-200">Ready to play</strong></div>
+                    <div class="flex justify-between gap-3"><span class="text-slate-400">Time</span><strong id="challenge-entry-time" class="text-right text-slate-200">02:00 match clock starts on entry</strong></div>
+                    <p id="challenge-entry-summary" class="border-t border-white/10 pt-3 text-[11px] leading-5 text-slate-300"></p>
+                </div>
+                <div class="mt-4 flex gap-2">
+                    <button type="button" onclick="cancelChallengeEntry()" class="w-1/2 rounded-xl border border-white/10 bg-white/5 py-3 text-xs font-bold text-slate-200 transition hover:bg-white/10">Cancel</button>
+                    <button type="button" id="challenge-entry-confirm-btn" onclick="confirmChallengeEntry()" class="w-1/2 rounded-xl bg-gradient-to-r from-cyan-400 to-emerald-400 py-3 text-xs font-extrabold text-[#07140f] transition hover:brightness-110">Play Now / Enter Match</button>
                 </div>
             </section>
         </div>

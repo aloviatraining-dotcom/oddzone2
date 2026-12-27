@@ -3531,8 +3531,11 @@
         const POOL_MATCH_GAME = '8ball';
         const POOL_ROOM_STALE_MINUTES = 30;
         const POOL_TURN_DEADLINE_MS = 30 * 60 * 1000;
+        const DUEL_RESPONSE_DEADLINE_MS = 5 * 60 * 60 * 1000;
         let poolStatusChallengeId = null;
         let poolTurnCountdownInterval = null;
+        const poolTurnExpiryRefreshAt = new Map();
+        let cachedStakeChallengeHistory = [];
 
         function updatePoolTurnCountdowns() {
             const countdowns = document.querySelectorAll('[data-pool-turn-deadline]');
@@ -3548,13 +3551,46 @@
                 const remainingSeconds = Math.max(0, Math.ceil((deadline - now) / 1000));
                 const minutes = String(Math.floor(remainingSeconds / 60)).padStart(2, '0');
                 const seconds = String(remainingSeconds % 60).padStart(2, '0');
-                countdown.textContent = `${minutes}:${seconds} remaining`;
+                const card = countdown.closest('[data-challenge-id]');
+                const challengeId = card?.getAttribute('data-challenge-id');
+                countdown.textContent = remainingSeconds === 0
+                    ? '00:00 · outcome pending'
+                    : `${minutes}:${seconds} remaining`;
                 countdown.classList.toggle('text-rose-300', remainingSeconds <= 60);
                 countdown.classList.toggle('text-amber-300', remainingSeconds > 60 && remainingSeconds <= 300);
+                if (remainingSeconds === 0 && challengeId) {
+                    const status = card?.querySelector('[data-challenge-status]');
+                    if (status) {
+                        status.textContent = 'TURN EXPIRED';
+                        status.classList.remove('text-emerald-300', 'text-cyan-300', 'animate-pulse', 'border-emerald-300/40', 'bg-emerald-400/15', 'text-emerald-200');
+                        status.classList.add('text-rose-300', 'border-rose-400/40', 'bg-rose-500/15');
+                    }
+                    const lastRefresh = poolTurnExpiryRefreshAt.get(challengeId) || 0;
+                    if (now - lastRefresh > 15000) {
+                        poolTurnExpiryRefreshAt.set(challengeId, now);
+                        setTimeout(() => {
+                            renderActiveChallenges();
+                            const allChallenges = document.getElementById('all-challenges-modal');
+                            if (allChallenges && !allChallenges.classList.contains('hidden')) {
+                                renderActiveChallenges('all-active-challenges', true);
+                            }
+                        }, 250);
+                    }
+                } else if (challengeId && poolTurnExpiryRefreshAt.has(challengeId)) {
+                    poolTurnExpiryRefreshAt.delete(challengeId);
+                }
             });
             if (!poolTurnCountdownInterval) {
                 poolTurnCountdownInterval = setInterval(updatePoolTurnCountdowns, 1000);
             }
+        }
+
+        function getPoolTurnDeadlineMs(match) {
+            if (!match) return null;
+            const history = Array.isArray(match.turn_history) ? match.turn_history : [];
+            const latestTurn = history[history.length - 1];
+            const startedAt = Date.parse(match.turn_started_at || latestTurn?.at || match.created_at || '');
+            return Number.isFinite(startedAt) ? startedAt + POOL_TURN_DEADLINE_MS : null;
         }
 
         function poolGuestToken() {
@@ -3971,6 +4007,22 @@
                     myChallengeId ? String(myChallengeId) : id
                 );
                 return { row, seat, myTurn, finished: false };
+            }
+            const turnDeadline = getPoolTurnDeadlineMs(row);
+            const turnExpired = turnDeadline != null && turnDeadline <= Date.now();
+            if (turnExpired) {
+                const opponentId = seat === 0 ? row.player_b_id : row.player_a_id;
+                const profile = await fetchOpponentProfile(opponentId).catch(() => ({ name: 'Opponent' }));
+                const oppLabel = profile.name === 'Opponent' ? 'your opponent' : profile.name;
+                showPoolLobbyStatus(
+                    myTurn ? 'Turn Expired · Result Pending' : 'Opponent Turn Expired · Result Pending',
+                    myTurn
+                        ? 'Your 30-minute turn timer reached 00:00. The server is finalizing the match outcome — refresh shortly to view the settled result.'
+                        : `${oppLabel}'s 30-minute turn timer reached 00:00. The server is finalizing the match outcome — refresh shortly to view the settled result.`,
+                    myChallengeId ? String(myChallengeId) : id
+                );
+                renderActiveChallenges();
+                return { row, seat, myTurn: false, finished: false, expired: true };
             }
             if (!myTurn) {
                 const opponentId = seat === 0 ? row.player_b_id : row.player_a_id;
@@ -4614,6 +4666,82 @@
             modal.classList.remove('flex');
         }
 
+        function isSettledDuelChallenge(challenge) {
+            const status = String(challenge?.status || '').toLowerCase();
+            return !!challenge?.settled_at
+                || ['matched', 'completed', 'settled', 'tied', 'forfeited', 'won_by_forfeit', 'lost_by_forfeit'].includes(status);
+        }
+
+        function getDuelChallengeOutcome(challenge, poolMatch = null) {
+            if (!isSettledDuelChallenge(challenge)) return null;
+            const winnerId = challenge.winner_id || poolMatch?.winner_id;
+            if (!winnerId) return 'DRAW';
+            return String(winnerId) === String(activeUser?.id) ? 'WON' : 'LOST';
+        }
+
+        function getDuelFinancialSummary(challenge, outcome) {
+            const stake = Math.max(0, Number(challenge?.stake) || 0);
+            const payoutValue = Number(challenge?.payout);
+            const payout = Number.isFinite(payoutValue) && payoutValue > 0
+                ? payoutValue
+                : Math.floor(stake * 1.8);
+            if (outcome === 'WON') {
+                return `Net +₦${Math.max(0, payout - stake).toLocaleString()} · Payout ₦${payout.toLocaleString()}`;
+            }
+            if (outcome === 'LOST') return `Net -₦${stake.toLocaleString()} · Stake lost`;
+            if (outcome === 'DRAW') return `Net ₦0 · ₦${stake.toLocaleString()} stake refunded`;
+            return '';
+        }
+
+        function formatDuelRemainingTime(milliseconds) {
+            const seconds = Math.max(0, Math.ceil(milliseconds / 1000));
+            const hours = Math.floor(seconds / 3600);
+            const minutes = Math.floor((seconds % 3600) / 60);
+            const remainingSeconds = seconds % 60;
+            return hours
+                ? `${hours}:${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`
+                : `${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`;
+        }
+
+        function getDuelChallengeTimeLabel(challenge, poolDeadline, isActivePoolTurn, isYourPoolTurn, opponentSubmittedAt) {
+            const now = Date.now();
+            if (isActivePoolTurn && poolDeadline != null) {
+                const remaining = poolDeadline - now;
+                return remaining <= 0
+                    ? '00:00 · outcome pending'
+                    : `${formatDuelRemainingTime(remaining)} ${isYourPoolTurn ? 'turn' : 'opponent'} remaining`;
+            }
+            if (challenge?.settled_at || isSettledDuelChallenge(challenge)) return 'Match settled';
+            if (challenge?.opponent_id) {
+                const responseStartedAt = Date.parse(challenge.score_submitted_at || opponentSubmittedAt || '');
+                if (Number.isFinite(responseStartedAt)) {
+                    const remaining = responseStartedAt + DUEL_RESPONSE_DEADLINE_MS - now;
+                    return remaining <= 0
+                        ? 'Response deadline passed · result pending'
+                        : `${formatDuelRemainingTime(remaining)} response time remaining`;
+                }
+                if (!challenge.score_submitted_at) return '02:00 match clock starts on entry';
+            }
+            if (challenge?.score_submitted_at) return 'Waiting for an opponent';
+            return 'No countdown running';
+        }
+
+        function getDuelChallengePriority(challenge, poolMatch, isYourPoolTurn, turnExpired, outcome) {
+            if (outcome) return 3;
+            const status = String(challenge?.status || '').toLowerCase();
+            if (poolMatch) {
+                if (String(poolMatch.status || '').toLowerCase() === 'completed'
+                    || poolMatch.pending_winner_seat != null
+                    || turnExpired
+                    || (poolMatch.player_b_id && !isYourPoolTurn)) return 1;
+                return poolMatch.player_b_id ? 0 : 2;
+            }
+            if (isSettledDuelChallenge(challenge)) return 3;
+            if (challenge?.score_submitted_at) return challenge.opponent_id ? 1 : 2;
+            if (status === 'playing' || challenge?.opponent_id || status === 'solo') return 0;
+            return 2;
+        }
+
         function createMatchFromAllChallenges() {
             closeAllChallenges();
             openGameOptions('8ball');
@@ -4622,41 +4750,39 @@
         function renderActiveChallenges(containerId = 'home-active-challenges', showAll = false) {
             const container = document.getElementById(containerId);
             if (!container) return;
-            // Will be populated from Supabase or local state
             const client = getSupabaseAuthClient();
-            if (!client || !activeUser.id) {
+            if (!client || !activeUser?.id) {
                 container.innerHTML = '<p class="text-xs text-slate-500">Log in to see your active 1v1 challenges.</p>';
                 return;
             }
-            const activeStatuses = ['playing', 'queued', 'solo'];
-            const visibleStatuses = showAll
-                ? activeStatuses
-                : [...activeStatuses, 'matched', 'completed'];
+            const visibleStatuses = [
+                'playing', 'queued', 'solo', 'matched', 'completed',
+                'settled', 'tied', 'forfeited', 'won_by_forfeit', 'lost_by_forfeit'
+            ];
             client.from('stake_challenges')
                 .select('*')
                 .eq('user_id', activeUser.id)
                 .in('status', visibleStatuses)
                 .order('created_at', { ascending: false })
-                .limit(showAll ? 1000 : 5)
+                .limit(1000)
                 .then(async ({ data, error }) => {
                     if (error) throw error;
                     if (!data || !data.length) {
                         container.innerHTML = showAll
-                            ? '<p class="text-xs text-slate-500">No pending or active challenges. Create a match to get started.</p>'
+                            ? '<p class="text-xs text-slate-500">No stake challenges or match history yet. Create a match to get started.</p>'
                             : '<p class="text-xs text-slate-500">No active challenges. Pick a game and stake to start.</p>';
                         return;
                     }
-                    const poolChallenges = data.filter(ch => ch.game_id === '8ball'
-                        && !['matched', 'completed'].includes(String(ch.status || '').toLowerCase()));
+                    const poolChallenges = data.filter(ch => ch.game_id === '8ball');
                     const poolIds = poolChallenges.map(ch => String(ch.id));
                     const poolByChallenge = new Map();
                     if (poolIds.length) {
                         const [hostRows, guestRows] = await Promise.all([
                             client.from('pool_matches')
-                                .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,status,pending_winner_seat,turn_started_at,turn_history,created_at')
+                                .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,status,pending_winner_seat,winner_id,turn_started_at,turn_history,created_at')
                                 .in('player_a_challenge_id', poolIds),
                             client.from('pool_matches')
-                                .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,status,pending_winner_seat,turn_started_at,turn_history,created_at')
+                                .select('challenge_id,player_a_id,player_b_id,player_a_challenge_id,player_b_challenge_id,current_turn,status,pending_winner_seat,winner_id,turn_started_at,turn_history,created_at')
                                 .in('player_b_challenge_id', poolIds)
                         ]);
                         if (hostRows.error) throw hostRows.error;
@@ -4667,11 +4793,14 @@
                                 if (row.player_b_challenge_id) poolByChallenge.set(String(row.player_b_challenge_id), row);
                             });
                     }
-                    const opponentIds = [...new Set(poolChallenges.map(ch => {
+                    const opponentIds = [...new Set([
+                        ...data.filter(ch => ch.opponent_id && !ch.opponent_name).map(ch => String(ch.opponent_id)),
+                        ...poolChallenges.map(ch => {
                         const row = poolByChallenge.get(String(ch.id));
                         if (!row?.player_b_id) return null;
                         return String(row.player_a_challenge_id) === String(ch.id) ? row.player_b_id : row.player_a_id;
-                    }).filter(Boolean).map(String))];
+                        }).filter(Boolean).map(String)
+                    ])];
                     const opponentNames = new Map();
                     if (opponentIds.length) {
                         const { data: profiles, error: profileError } = await client
@@ -4681,9 +4810,32 @@
                         if (profileError) throw profileError;
                         (profiles || []).forEach(profile => opponentNames.set(String(profile.user_id), profile.username || 'Opponent'));
                     }
-                    container.innerHTML = data.map(ch => {
-                        let displayStatus = ch.status.toUpperCase();
-                        let statusColor = 'text-slate-400';
+
+                    const responseChallengeIds = data
+                        .filter(ch => ch.opponent_id && !ch.score_submitted_at && !isSettledDuelChallenge(ch))
+                        .map(ch => String(ch.id));
+                    const opponentSubmissionTimes = new Map();
+                    if (responseChallengeIds.length) {
+                        const { data: notifications, error: notificationError } = await client
+                            .from('player_notifications')
+                            .select('challenge_id,created_at')
+                            .eq('user_id', activeUser.id)
+                            .eq('kind', 'opponent_played')
+                            .in('challenge_id', responseChallengeIds)
+                            .order('created_at', { ascending: false });
+                        if (notificationError) {
+                            console.warn('Could not load opponent response deadlines:', notificationError);
+                        } else {
+                            (notifications || []).forEach(notification => {
+                                const id = String(notification.challenge_id);
+                                if (!opponentSubmissionTimes.has(id)) {
+                                    opponentSubmissionTimes.set(id, notification.created_at);
+                                }
+                            });
+                        }
+                    }
+
+                    const entries = data.map(ch => {
                         const poolMatch = ch.game_id === '8ball' ? poolByChallenge.get(String(ch.id)) : null;
                         const poolSeat = poolMatch
                             ? (String(poolMatch.player_a_challenge_id) === String(ch.id) ? 0 : 1)
@@ -4699,68 +4851,184 @@
                             && !!poolMatch.player_b_id
                             && poolMatch.pending_winner_seat == null;
                         const isYourPoolTurn = poolTurnIsActive && Number(poolMatch.current_turn) === poolSeat;
-                        let poolTurnDeadline = null;
-                        if (isYourPoolTurn) {
-                            const latestTurn = Array.isArray(poolMatch.turn_history)
-                                ? poolMatch.turn_history[poolMatch.turn_history.length - 1]
+                        const poolTurnDeadline = poolTurnIsActive ? getPoolTurnDeadlineMs(poolMatch) : null;
+                        const turnExpired = poolTurnDeadline != null && poolTurnDeadline <= Date.now();
+                        const outcome = getDuelChallengeOutcome(ch, poolMatch);
+                        const priority = getDuelChallengePriority(
+                            ch, poolMatch, isYourPoolTurn, turnExpired, outcome
+                        );
+                        const poolWinnerId = String(poolMatch?.winner_id || '');
+                        const pendingPoolOutcome = poolMatch
+                            && String(poolMatch.status || '').toLowerCase() === 'completed'
+                            && !outcome;
+                        let displayStatus = String(ch.status || 'PENDING').toUpperCase();
+                        let badgeClass = 'border-white/10 bg-white/5 text-slate-300';
+                        let statusColor = 'text-slate-300';
+                        let summary = '';
+
+                        if (outcome) {
+                            displayStatus = outcome;
+                            statusColor = outcome === 'WON'
+                                ? 'text-accentGreen'
+                                : outcome === 'LOST' ? 'text-rose-400' : 'text-slate-200';
+                            badgeClass = outcome === 'WON'
+                                ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                                : outcome === 'LOST'
+                                    ? 'border-rose-400/40 bg-rose-500/15 text-rose-300'
+                                    : 'border-slate-400/30 bg-slate-500/15 text-slate-200';
+                            summary = getDuelFinancialSummary(ch, outcome);
+                        } else if (pendingPoolOutcome) {
+                            const tableOutcome = poolWinnerId
+                                ? (poolWinnerId === String(activeUser.id) ? 'WON' : 'LOST')
                                 : null;
-                            const turnStartedAt = poolMatch.turn_started_at || latestTurn?.at || poolMatch.created_at;
-                            const startedAtMs = Date.parse(turnStartedAt || '');
-                            if (Number.isFinite(startedAtMs)) poolTurnDeadline = startedAtMs + POOL_TURN_DEADLINE_MS;
-                        }
-                        if (poolMatch && String(poolMatch.status).toLowerCase() !== 'completed') {
+                            displayStatus = tableOutcome
+                                ? `${tableOutcome} · PAYOUT PENDING`
+                                : 'RESULT PENDING';
+                            statusColor = 'text-amber-300';
+                            badgeClass = 'border-amber-400/40 bg-amber-500/15 text-amber-200';
+                            summary = 'Pool result recorded · wallet settlement pending';
+                        } else if (poolMatch) {
+                            const poolStatus = String(poolMatch.status || '').toLowerCase();
                             if (poolMatch.pending_winner_seat != null) {
-                                displayStatus = 'RESULT WAITING';
+                                displayStatus = 'WAITING FOR OPPONENT';
                                 statusColor = 'text-amber-300';
+                                badgeClass = 'border-amber-400/40 bg-amber-500/15 text-amber-200';
                             } else if (!poolMatch.player_b_id) {
-                                displayStatus = 'Searching for Opponent';
+                                displayStatus = 'SEARCHING';
                                 statusColor = 'text-amber-300';
+                                badgeClass = 'border-amber-400/30 bg-amber-500/10 text-amber-200';
+                            } else if (turnExpired) {
+                                displayStatus = 'TURN EXPIRED';
+                                statusColor = 'text-rose-300';
+                                badgeClass = 'border-rose-400/40 bg-rose-500/15 text-rose-300';
                             } else if (isYourPoolTurn) {
-                                displayStatus = 'Your Turn!';
+                                displayStatus = 'YOUR TURN';
                                 statusColor = 'text-emerald-300 animate-pulse';
+                                badgeClass = 'border-emerald-300/40 bg-emerald-400/15 text-emerald-200';
                             } else {
-                                displayStatus = `Waiting for ${poolOpponentName || 'Opponent'}`;
+                                displayStatus = `WAITING · ${poolOpponentName || 'OPPONENT'}`;
                                 statusColor = 'text-cyan-300';
+                                badgeClass = 'border-cyan-400/30 bg-cyan-500/15 text-cyan-200';
                             }
-                        } else if (ch.status === 'queued') {
+                            if (poolStatus === 'completed') summary = 'Pool table complete · confirming stake settlement';
+                            else if (poolMatch.pending_winner_seat != null) summary = 'Your saved result is waiting for a rival';
+                            else if (!poolMatch.player_b_id) summary = 'Open challenge · waiting for an opponent';
+                            else if (turnExpired) summary = '30-minute turn expired · outcome pending';
+                            else if (isYourPoolTurn) summary = 'Enter the table to take your 30-minute turn';
+                            else summary = 'Your table is saved while your opponent takes their turn';
+                        } else if (isSettledDuelChallenge(ch)) {
+                            displayStatus = 'RESULT PENDING';
+                            statusColor = 'text-amber-300';
+                            badgeClass = 'border-amber-400/40 bg-amber-500/15 text-amber-200';
+                        } else if (ch.score_submitted_at && ch.opponent_id) {
+                            displayStatus = 'WAITING FOR OPPONENT';
+                            statusColor = 'text-cyan-300';
+                            badgeClass = 'border-cyan-400/30 bg-cyan-500/15 text-cyan-200';
+                            summary = `Your score: ${Number(ch.score || 0).toLocaleString()} pts · waiting for opponent to finish`;
+                        } else if (ch.score_submitted_at) {
                             displayStatus = 'SEARCHING';
                             statusColor = 'text-amber-300';
-                        } else if (ch.status === 'solo') {
-                            // A solo row is a challenge waiting to be taken on:
-                            // the owner already has a score banked.
-                            displayStatus = ch.score_submitted_at ? 'SCORE BANKED' : 'SOLO RUN';
-                            statusColor = ch.score_submitted_at ? 'text-emerald-300' : 'text-cyan-300';
-                        } else if (ch.status === 'playing') {
-                            statusColor = 'text-cyan-400';
-                        } else if (ch.status === 'matched' || ch.status === 'completed') {
-                            if (ch.winner_id === activeUser.id) {
-                                displayStatus = 'WON';
-                                statusColor = 'text-accentGreen';
-                            } else if (ch.winner_id && ch.winner_id !== activeUser.id) {
-                                displayStatus = 'LOST';
-                                statusColor = 'text-rose-500';
-                            } else {
-                                displayStatus = 'TIE';
-                                statusColor = 'text-slate-300';
-                            }
+                            badgeClass = 'border-amber-400/30 bg-amber-500/10 text-amber-200';
+                            summary = `Score banked (${Number(ch.score || 0).toLocaleString()} pts) · open for an opponent`;
+                        } else if (ch.opponent_id || String(ch.status || '').toLowerCase() === 'playing'
+                            || String(ch.status || '').toLowerCase() === 'solo') {
+                            displayStatus = 'READY TO PLAY';
+                            statusColor = 'text-emerald-300';
+                            badgeClass = 'border-emerald-300/40 bg-emerald-400/15 text-emerald-200';
+                            summary = 'Your 2-minute run starts when you enter';
+                        } else {
+                            displayStatus = 'SEARCHING';
+                            statusColor = 'text-amber-300';
+                            badgeClass = 'border-amber-400/30 bg-amber-500/10 text-amber-200';
+                            summary = 'Waiting for another player to accept';
                         }
 
+                        const responseStartedAt = ch.score_submitted_at || opponentSubmissionTimes.get(String(ch.id));
+                        const deadlineMs = (priority === 0 || priority === 1)
+                            ? (poolTurnDeadline
+                                ?? (ch.opponent_id && responseStartedAt
+                                    ? Date.parse(responseStartedAt) + DUEL_RESPONSE_DEADLINE_MS
+                                    : null))
+                            : null;
+                        const timeLabel = getDuelChallengeTimeLabel(
+                            ch, poolTurnDeadline, poolTurnIsActive, isYourPoolTurn, opponentSubmissionTimes.get(String(ch.id))
+                        );
+                        const createdAt = Date.parse(ch.created_at || '') || 0;
+                        const settledAt = Date.parse(ch.settled_at || ch.created_at || '') || createdAt;
+                        const opponentName = ch.opponent_name
+                            || poolOpponentName
+                            || opponentNames.get(String(ch.opponent_id || poolOpponentId || ''))
+                            || (ch.opponent_id ? 'Opponent' : (ch.score_submitted_at ? 'Open challenge' : 'No opponent yet'));
+                        const action = outcome || pendingPoolOutcome
+                            ? 'result'
+                            : priority === 0 ? 'enter' : 'status';
                         const gameTitle = GAME_CATALOG.find(g => g.id === ch.game_id)?.title || ch.game_id;
-                        // Opening a challenge must work on the FIRST tap.
-                        //
-                        // The row used to be an inline onclick that carried the
-                        // whole challenge as base64, which is both double-quote
-                        // hostile and can be swallowed by the 300ms tap delay a
-                        // mobile browser applies to a newly-rendered element.
-                        // The row is now a real button: the challenge id is
-                        // stored in a data attribute and resolved by a delegated
-                        // listener, so no tap is lost and no encoding can break
-                        // the handler.
                         const isPoolRow = !!poolMatch && ch.game_id === '8ball';
+                        return {
+                            challenge: ch,
+                            poolMatch,
+                            poolTurnDeadline,
+                            isYourPoolTurn,
+                            turnExpired,
+                            outcome,
+                            priority,
+                            deadlineMs: Number.isFinite(deadlineMs) ? deadlineMs : null,
+                            createdAt,
+                            settledAt,
+                            displayStatus,
+                            badgeClass,
+                            statusColor,
+                            summary,
+                            timeLabel,
+                            opponentName,
+                            gameTitle,
+                            action,
+                            isPoolRow
+                        };
+                    });
 
-                        return `<button type="button" data-challenge-id="${String(ch.id)}" data-pool-row="${isPoolRow ? '1' : '0'}" class="w-full text-left flex items-center justify-between gap-3 rounded-xl border ${displayStatus === 'Your Turn!' ? 'border-emerald-300/40 bg-emerald-400/10' : 'border-white/10 bg-cardBg'} px-4 py-3 cursor-pointer hover:bg-white/5 transition touch-manipulation" style="touch-action:manipulation;-webkit-tap-highlight-color:transparent">
-                            <div class="min-w-0"><p class="truncate text-xs font-bold">${gameTitle}</p><p class="mt-0.5 text-[10px] text-slate-400">₦${Number(ch.stake).toLocaleString()} stake</p></div>
-                            <span class="shrink-0 text-right"><span class="block text-[10px] font-bold ${statusColor}">${displayStatus}</span>${isYourPoolTurn && poolTurnDeadline != null ? `<span class="block text-[10px] font-semibold tabular-nums text-emerald-200" data-pool-turn-deadline="${poolTurnDeadline}">30:00 remaining</span>` : ''}</span>
+                    entries.sort((a, b) => {
+                        if (a.priority !== b.priority) return a.priority - b.priority;
+                        if (a.priority === 0 || a.priority === 1) {
+                            if (a.deadlineMs != null && b.deadlineMs != null && a.deadlineMs !== b.deadlineMs) {
+                                return a.deadlineMs - b.deadlineMs;
+                            }
+                            if (a.deadlineMs != null && b.deadlineMs == null) return -1;
+                            if (a.deadlineMs == null && b.deadlineMs != null) return 1;
+                        }
+                        const aTime = a.priority === 3 ? a.settledAt : a.createdAt;
+                        const bTime = b.priority === 3 ? b.settledAt : b.createdAt;
+                        if (aTime !== bTime) return bTime - aTime;
+                        return String(a.challenge.id).localeCompare(String(b.challenge.id));
+                    });
+
+                    cachedStakeChallengeHistory = entries.map(entry => ({
+                        id: String(entry.challenge.id),
+                        gameId: entry.challenge.game_id,
+                        gameTitle: entry.gameTitle,
+                        stake: Number(entry.challenge.stake) || 0,
+                        payout: Number(entry.challenge.payout) || 0,
+                        score: entry.challenge.score,
+                        opponentScore: entry.challenge.opponent_score,
+                        opponentName: entry.opponentName,
+                        outcome: entry.outcome,
+                        displayStatus: entry.displayStatus,
+                        summary: entry.summary,
+                        isWaitingForOpponent: !entry.outcome && !!entry.challenge.score_submitted_at && !!entry.challenge.opponent_id,
+                        settledAt: entry.challenge.settled_at || null,
+                        createdAt: entry.challenge.created_at || null
+                    }));
+                    renderProfileRecentActivity();
+
+                    const rowsToRender = showAll ? entries : entries.slice(0, 5);
+                    container.innerHTML = rowsToRender.map(entry => {
+                        const { challenge: ch, displayStatus, badgeClass, statusColor, summary, timeLabel } = entry;
+                        const stake = `₦${Number(ch.stake).toLocaleString()} stake`;
+                        const isReady = entry.priority === 0;
+                        const showLivePoolClock = entry.isYourPoolTurn && !entry.turnExpired && entry.poolTurnDeadline != null;
+                        return `<button type="button" data-challenge-id="${escapeFeedAttribute(ch.id)}" data-pool-row="${entry.isPoolRow ? '1' : '0'}" data-challenge-action="${entry.action}" class="w-full text-left flex items-center justify-between gap-3 rounded-xl border ${isReady ? 'border-emerald-300/40 bg-emerald-400/10' : entry.outcome === 'WON' ? 'border-emerald-400/20 bg-emerald-500/5' : entry.outcome === 'LOST' ? 'border-rose-400/20 bg-rose-500/5' : 'border-white/10 bg-cardBg'} px-4 py-3 cursor-pointer hover:bg-white/5 transition touch-manipulation" style="touch-action:manipulation;-webkit-tap-highlight-color:transparent">
+                            <div class="min-w-0"><p data-challenge-game class="truncate text-xs font-bold">${escapeFeedAttribute(entry.gameTitle)}</p><p class="mt-0.5 truncate text-[10px] text-slate-400"><span data-challenge-stake>${stake}</span> · <span data-challenge-opponent>${escapeFeedAttribute(entry.opponentName)}</span></p>${summary ? `<p data-challenge-summary class="mt-1 truncate text-[10px] font-semibold ${entry.outcome === 'WON' ? 'text-emerald-300' : entry.outcome === 'LOST' ? 'text-rose-300' : entry.outcome === 'DRAW' ? 'text-slate-300' : 'text-slate-400'}">${escapeFeedAttribute(summary)}</p>` : ''}</div>
+                            <span class="shrink-0 flex flex-col items-end gap-1 text-right"><span data-challenge-status class="inline-flex max-w-44 items-center rounded-full border px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${badgeClass} ${statusColor}">${escapeFeedAttribute(displayStatus)}</span><span data-challenge-time class="block text-[10px] font-semibold tabular-nums text-slate-400">${escapeFeedAttribute(timeLabel)}</span>${showLivePoolClock ? `<span class="block text-[10px] font-semibold tabular-nums text-emerald-200" data-pool-turn-deadline="${entry.poolTurnDeadline}">${formatDuelRemainingTime(entry.poolTurnDeadline - Date.now())} remaining</span>` : ''}</span>
                         </button>`;
                     }).join('');
                     updatePoolTurnCountdowns();
@@ -4781,6 +5049,9 @@
         // that is exactly the "tap does nothing until you press X" symptom.
         // A short guard keeps pointerdown + click from opening it twice.
         let lastChallengeOpenAt = 0;
+        let pendingChallengeEntryId = null;
+        let challengeEntryOpenedAt = 0;
+
         function openChallengeRow(target) {
             const row = target?.closest?.('[data-challenge-id]');
             if (!row) return false;
@@ -4789,26 +5060,67 @@
             const now = Date.now();
             if (now - lastChallengeOpenAt < 700) return true;
             lastChallengeOpenAt = now;
-            setActiveChallengeStatus('Opening challenge…');
-            // Keep the list available while the fresh challenge row loads.
-            // Closing it only after a successful read ensures errors are visible
-            // and do not look like a tap that did nothing.
-            closeGameOptions();
-            if (row.getAttribute('data-pool-row') === '1') {
-                // A pool row is a live table: resolve it against a fresh turn
-                // row rather than replaying the snapshot the card was built
-                // from (which may already be one turn out of date).
-                selectedGameId = POOL_MATCH_GAME;
-                selectedGameTitle = '8-Ball Pool';
-                poolStatusChallengeId = String(id);
-                void checkPoolStatusNow(id).catch(error => {
-                    console.error('Could not open the 8-Ball challenge:', error);
-                    showActiveChallengeError(error?.message || 'Could not open this 8-Ball challenge.');
-                });
-                return true;
+            challengeEntryOpenedAt = now;
+            pendingChallengeEntryId = String(id);
+            const modal = document.getElementById('challenge-entry-modal');
+            document.getElementById('challenge-entry-game').textContent =
+                row.querySelector('[data-challenge-game]')?.textContent || 'Arcade Game';
+            document.getElementById('challenge-entry-stake').textContent =
+                row.querySelector('[data-challenge-stake]')?.textContent || 'Stake unavailable';
+            document.getElementById('challenge-entry-opponent').textContent =
+                row.querySelector('[data-challenge-opponent]')?.textContent || 'Opponent unavailable';
+            document.getElementById('challenge-entry-status').textContent =
+                row.querySelector('[data-challenge-status]')?.textContent || 'Status unavailable';
+            document.getElementById('challenge-entry-time').textContent =
+                row.querySelector('[data-challenge-time]')?.textContent || 'No countdown running';
+            const summaryText = row.querySelector('[data-challenge-summary]')?.textContent || '';
+            const summaryEl = document.getElementById('challenge-entry-summary');
+            if (summaryEl) {
+                summaryEl.textContent = summaryText;
+                summaryEl.classList.toggle('hidden', !summaryText);
             }
-            void openChallengeById(id);
+            const titleEl = document.getElementById('challenge-entry-title');
+            const confirmButton = document.getElementById('challenge-entry-confirm-btn');
+            const action = row.getAttribute('data-challenge-action');
+            if (titleEl) {
+                titleEl.textContent = action === 'result'
+                    ? 'View match result?'
+                    : action === 'status' ? 'Check match status?' : 'Enter this challenge?';
+            }
+            if (confirmButton) {
+                confirmButton.textContent = action === 'result'
+                    ? 'View Result'
+                    : action === 'status' ? 'Check Status' : 'Play Now / Enter Match';
+            }
+            if (modal) {
+                modal.classList.remove('hidden');
+                modal.classList.add('flex');
+            }
             return true;
+        }
+
+        function cancelChallengeEntry(force = false) {
+            if (!force && Date.now() - challengeEntryOpenedAt < 250) return;
+            pendingChallengeEntryId = null;
+            lastChallengeOpenAt = 0;
+            const modal = document.getElementById('challenge-entry-modal');
+            if (modal) {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
+        }
+
+        async function confirmChallengeEntry() {
+            if (Date.now() - challengeEntryOpenedAt < 250) return;
+            const challengeId = pendingChallengeEntryId;
+            if (!challengeId) return;
+            pendingChallengeEntryId = null;
+            const modal = document.getElementById('challenge-entry-modal');
+            if (modal) {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            }
+            await openChallengeById(challengeId);
         }
 
         // Read the challenge fresh and hand it to showMatchResultFromStr(), so
@@ -4863,6 +5175,13 @@
             document.addEventListener('pointerdown', onActivate, { capture: true, passive: true });
             document.addEventListener('click', onActivate, { capture: true });
             document.addEventListener('keydown', event => {
+                if (event.key === 'Escape') {
+                    const entryModal = document.getElementById('challenge-entry-modal');
+                    if (entryModal && !entryModal.classList.contains('hidden')) {
+                        cancelChallengeEntry(true);
+                        return;
+                    }
+                }
                 if (event.key !== 'Enter' && event.key !== ' ') return;
                 if (!event.target?.closest?.('[data-challenge-id]')) return;
                 event.preventDefault();
@@ -4876,7 +5195,7 @@
                 const ch = JSON.parse(decodeURIComponent(atob(encoded)));
 
                 // Only show detailed result modal for resolved matches
-                if (ch.status !== 'matched' && ch.status !== 'completed') {
+                if (!isSettledDuelChallenge(ch)) {
                     activeStakeChallenge = ch;
                     selectedGameId = ch.game_id;
                     selectedStakeAmount = Number(ch.stake);
@@ -4892,10 +5211,15 @@
                         // in particular not a request for either player to shoot
                         // "next". The modal is dismissible either way so nobody is
                         // held on a screen waiting for somebody else's move.
-                        document.getElementById('matchmaking-status-title').textContent = 'Run Submitted';
-                        document.getElementById('matchmaking-status-sub').textContent =
-                            `Your ${Number(ch.score || 0).toLocaleString()} pts are locked in at ₦${Number(ch.stake).toLocaleString()}. The winner is decided on the server once both players have played.`;
+                        document.getElementById('matchmaking-status-title').textContent = ch.opponent_id
+                            ? 'Waiting for Opponent'
+                            : 'Score Banked · Searching';
+                        document.getElementById('matchmaking-status-sub').textContent = ch.opponent_id
+                            ? `Your ${Number(ch.score || 0).toLocaleString()} pts are locked in at ₦${Number(ch.stake).toLocaleString()}. Waiting for your opponent to finish — the match settles automatically once both scores are in.`
+                            : `Your ${Number(ch.score || 0).toLocaleString()} pts are locked in at ₦${Number(ch.stake).toLocaleString()}. Searching for an opponent to accept your challenge.`;
                         document.getElementById('match-score-you').textContent = Number(ch.score || 0).toLocaleString();
+                        const oppScoreEl = document.getElementById('match-score-opponent');
+                        if (oppScoreEl) oppScoreEl.textContent = 'Pending';
                         document.getElementById('matchmaking-score-breakdown').classList.remove('hidden');
                         document.getElementById('matchmaking-cancel-btn').classList.remove('hidden');
                         document.getElementById('matchmaking-home-btn')?.classList.remove('hidden');
@@ -4926,10 +5250,15 @@
                 let oppScore = null;
                 const client = getSupabaseAuthClient();
                 if (ch.opponent_id) {
-                    const opponentRow = await getSettledOpponentChallenge(ch);
+                    const opponentRow = await getSettledOpponentChallenge(ch).catch(() => null);
                     oppScore = ch.opponent_score ?? opponentRow?.score;
                     if (oppScore == null) {
-                        throw new Error('The opponent’s final score is not available yet. Reopen this challenge in a moment.');
+                        const isForfeit = String(ch.status || '').toLowerCase().includes('forfeit');
+                        if (isForfeit) {
+                            oppScore = 0;
+                        } else {
+                            throw new Error('The opponent’s final score is not available yet. Reopen this challenge in a moment.');
+                        }
                     }
                 } else {
                     oppScore = ch.opponent_score ?? 0;
@@ -4973,9 +5302,10 @@
             const modal = document.getElementById('match-result-modal');
             if (!modal) return;
 
-            const isWin = data.winnerId === activeUser.id;
-            const isTie = !data.winnerId;
-            const isLoss = !isWin && !isTie;
+            const hasWinner = data.winnerId != null && String(data.winnerId) !== '';
+            const isWin = hasWinner && String(data.winnerId) === String(activeUser?.id);
+            const isTie = !hasWinner || data.isTie === true;
+            const isLoss = hasWinner && !isWin && !isTie;
 
             // `payout` reaches this card from three places (the settle_duel
             // response, a re-read challenge row, and a realtime payload) and
@@ -4983,15 +5313,17 @@
             // template produced "+₦NaN" for a missing value and "+₦0" for a
             // genuine win, so fall back to the same 1.8x figure the challenge
             // board uses when there is no usable payout on the row.
-            const stakeAmount = Number(data.stake) || 0;
+            const stakeAmount = Math.max(0, Number(data.stake) || 0);
             const payoutRaw = Number(data.payout);
             const payoutAmount = (Number.isFinite(payoutRaw) && payoutRaw > 0)
                 ? payoutRaw
                 : Math.floor(stakeAmount * 1.8);
+            const netWin = Math.max(0, payoutAmount - stakeAmount);
 
             const headerBg = document.getElementById('mr-header-bg');
             const outcomeIcon = document.getElementById('mr-outcome-icon');
             const outcomeTitle = document.getElementById('mr-outcome-title');
+            const outcomeBadge = document.getElementById('mr-outcome-badge');
             const outcomeAmount = document.getElementById('mr-outcome-amount');
 
             // Set styles based on outcome
@@ -4999,31 +5331,43 @@
                 headerBg.className = 'pt-8 pb-10 px-6 text-center relative overflow-hidden bg-gradient-to-br from-emerald-900 to-emerald-950';
                 outcomeIcon.className = 'w-20 h-20 mx-auto rounded-full bg-emerald-500/20 border-4 border-emerald-500 flex items-center justify-center mb-4 shadow-xl shadow-emerald-500/20 z-10 relative';
                 outcomeIcon.innerHTML = '<i class="fa-solid fa-trophy text-3xl text-emerald-400"></i>';
-                outcomeTitle.textContent = 'Victory';
+                if (outcomeBadge) {
+                    outcomeBadge.textContent = 'WON';
+                    outcomeBadge.className = 'inline-flex items-center rounded-full border border-emerald-300/40 bg-emerald-500/20 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-emerald-200 mb-2 relative z-10';
+                }
+                outcomeTitle.textContent = 'WIN';
                 outcomeTitle.className = 'text-2xl font-black text-white uppercase tracking-wider relative z-10';
-                outcomeAmount.textContent = `+₦${payoutAmount.toLocaleString()}`;
-                outcomeAmount.className = 'text-lg font-bold text-emerald-400 mt-1 relative z-10';
+                outcomeAmount.textContent = `Payout ₦${payoutAmount.toLocaleString()} · Net +₦${netWin.toLocaleString()}`;
+                outcomeAmount.className = 'text-sm font-bold text-emerald-300 mt-1.5 relative z-10';
             } else if (isLoss) {
                 headerBg.className = 'pt-8 pb-10 px-6 text-center relative overflow-hidden bg-gradient-to-br from-rose-900 to-rose-950';
                 outcomeIcon.className = 'w-20 h-20 mx-auto rounded-full bg-rose-500/20 border-4 border-rose-500 flex items-center justify-center mb-4 shadow-xl shadow-rose-500/20 z-10 relative';
                 outcomeIcon.innerHTML = '<i class="fa-solid fa-skull text-3xl text-rose-400"></i>';
-                outcomeTitle.textContent = 'Defeat';
+                if (outcomeBadge) {
+                    outcomeBadge.textContent = 'LOST';
+                    outcomeBadge.className = 'inline-flex items-center rounded-full border border-rose-300/40 bg-rose-500/20 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-rose-200 mb-2 relative z-10';
+                }
+                outcomeTitle.textContent = 'LOSS';
                 outcomeTitle.className = 'text-2xl font-black text-white uppercase tracking-wider relative z-10';
-                outcomeAmount.textContent = `-₦${Number(data.stake).toLocaleString()}`;
-                outcomeAmount.className = 'text-lg font-bold text-rose-400 mt-1 relative z-10';
+                outcomeAmount.textContent = `Stake lost · Net -₦${stakeAmount.toLocaleString()}`;
+                outcomeAmount.className = 'text-sm font-bold text-rose-300 mt-1.5 relative z-10';
             } else {
                 headerBg.className = 'pt-8 pb-10 px-6 text-center relative overflow-hidden bg-gradient-to-br from-slate-800 to-slate-900';
                 outcomeIcon.className = 'w-20 h-20 mx-auto rounded-full bg-slate-500/20 border-4 border-slate-600 flex items-center justify-center mb-4 shadow-xl z-10 relative';
                 outcomeIcon.innerHTML = '<i class="fa-solid fa-handshake text-3xl text-slate-400"></i>';
-                outcomeTitle.textContent = 'Draw';
+                if (outcomeBadge) {
+                    outcomeBadge.textContent = 'DRAW';
+                    outcomeBadge.className = 'inline-flex items-center rounded-full border border-slate-300/40 bg-slate-500/20 px-3 py-0.5 text-[10px] font-black uppercase tracking-widest text-slate-200 mb-2 relative z-10';
+                }
+                outcomeTitle.textContent = 'DRAW';
                 outcomeTitle.className = 'text-2xl font-black text-white uppercase tracking-wider relative z-10';
-                outcomeAmount.textContent = `Refunded`;
-                outcomeAmount.className = 'text-lg font-bold text-slate-400 mt-1 relative z-10';
+                outcomeAmount.textContent = `₦${stakeAmount.toLocaleString()} stake refunded · Net ₦0`;
+                outcomeAmount.className = 'text-sm font-bold text-slate-300 mt-1.5 relative z-10';
             }
 
             // Set scores & players
-            document.getElementById('mr-user-score').textContent = Number(data.myScore).toLocaleString();
-            document.getElementById('mr-opp-score').textContent = Number(data.oppScore).toLocaleString();
+            document.getElementById('mr-user-score').textContent = (Number(data.myScore) || 0).toLocaleString();
+            document.getElementById('mr-opp-score').textContent = (Number(data.oppScore) || 0).toLocaleString();
 
             const myAvatar = getProfilePhoto();
             const userAvatarEl = document.getElementById('mr-user-avatar');
@@ -5204,6 +5548,13 @@
             // started it already, and a duplicate would reset the score/deadline.
             if (isTimedMode && !(activeTimedMatch && !activeTimedMatch.completed && activeTimedMatch.gameId === gameId)) {
                 startTimedMatch(mode, null, gameId);
+            }
+            if (gameId !== '8ball') {
+                // Non-pool modules load fresh in startArenaLaunch() and reset on
+                // start, so reading __oddzoneReadScore should be active immediately
+                // (otherwise a game that doesn't emit oddzone:run-started would
+                // report 0 when the match timer expires).
+                preRunScoreIgnored = true;
             }
             try {
                 const frame = document.getElementById('oddzone-game-frame');
@@ -6043,10 +6394,16 @@
             const gameFrame = document.getElementById('oddzone-game-frame');
             // Snapshot the verified score before asking a module to stop: some
             // games clear their live counter as part of __oddzoneEnd().
-            const liveScore = preRunScoreIgnored ? readActiveGameScore() : 0;
-            const finalScore = Math.max(bankedGameScore, liveScore);
+            const isPoolMatch = activeTimedMatch.gameId === '8ball';
+            const liveScore = (!isPoolMatch || preRunScoreIgnored) ? readActiveGameScore() : 0;
+            const finalScore = Math.max(bankedGameScore, lastReportedScore, liveScore);
             activeGameScore = finalScore;
             bankedGameScore = finalScore;
+            updateScoreboard(finalScore);
+            if (!isPoolMatch && activeStakeChallenge) {
+                activeStakeChallenge.finalScore = finalScore;
+                activeStakeChallenge.score = finalScore;
+            }
             try {
                 gameFrame.contentWindow.__oddzoneEnd?.();
             } catch (error) {
@@ -6054,14 +6411,29 @@
             }
             finishTimedMatch(finalScore).catch(error => {
                 console.error('Could not finalise the timed match:', error);
+                if (!isPoolMatch && activeStakeChallenge) {
+                    activeStakeChallenge.finalizationInFlight = false;
+                }
+                closeGameArena();
+                const mm = document.getElementById('matchmaking-modal');
+                if (mm) mm.classList.remove('hidden');
+                const titleEl = document.getElementById('matchmaking-status-title');
+                const subEl = document.getElementById('matchmaking-status-sub');
+                const retryBtn = document.getElementById('matchmaking-retry-score-btn');
+                const homeBtn = document.getElementById('matchmaking-home-btn');
+                if (titleEl) titleEl.textContent = 'Score Not Submitted';
+                if (subEl) subEl.textContent = error?.message || 'We could not confirm your final score. Your saved score and stake are safe — retry submission.';
+                if (retryBtn) retryBtn.classList.remove('hidden');
+                if (homeBtn) homeBtn.classList.remove('hidden');
             });
         }
 
-        async function submitDuelScoreWithRetry(client, challengeId, score) {
+        async function submitDuelScoreWithRetry(client, challengeId, score, onAttempt = null) {
             const maxAttempts = 3;
-            const timeoutMs = 4000;
+            const timeoutMs = 5000;
             let lastError = null;
             for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                if (typeof onAttempt === 'function') onAttempt(attempt + 1, maxAttempts);
                 let timeoutId;
                 try {
                     const response = await Promise.race([
@@ -6083,9 +6455,10 @@
                     return response.data;
                 } catch (error) {
                     lastError = error;
-                    if (attempt < maxAttempts - 1) {
-                        await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
-                    }
+                    const message = String(error?.message || '');
+                    const nonRetryable = /not found for this player|cancelled|must be signed in|non-negative final score/i.test(message);
+                    if (nonRetryable || attempt >= maxAttempts - 1) break;
+                    await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
                 } finally {
                     clearTimeout(timeoutId);
                 }
@@ -6180,7 +6553,19 @@
                             if (error) throw error;
                             settled = data;
                         } else {
-                            settled = await submitDuelScoreWithRetry(client, challenge.id, submittedScore);
+                            settled = await submitDuelScoreWithRetry(
+                                client,
+                                challenge.id,
+                                submittedScore,
+                                (attempt, maxAttempts) => {
+                                    if (titleEl) titleEl.textContent = attempt > 1
+                                        ? `Retrying Submission (${attempt}/${maxAttempts})...`
+                                        : 'Submitting Score...';
+                                    if (subEl) subEl.textContent = attempt > 1
+                                        ? `Reconnecting to submit your ${submittedScore.toLocaleString()} pts securely...`
+                                        : `Submitting your final score (${submittedScore.toLocaleString()} pts) securely...`;
+                                }
+                            );
                         }
                         if (settled?.matched) void sendStakeMatchPush(challenge.id);
                     } catch (e) {
@@ -6199,6 +6584,24 @@
                     }
 
                     if (settled?.matched && challenge.finalizationDetached) {
+                        const detachedOutcome = settled.is_tie ? 'DRAW' : (settled.won ? 'WIN' : 'LOSS');
+                        const detachedPayout = Number(settled.payout) > 0 ? Number(settled.payout) : Number(challenge.payout) || 0;
+                        const detachedStake = Number(challenge.stake) || 0;
+                        const detachedMoney = detachedOutcome === 'WIN'
+                            ? `Payout ₦${detachedPayout.toLocaleString()} (Net +₦${Math.max(0, detachedPayout - detachedStake).toLocaleString()})`
+                            : detachedOutcome === 'LOSS'
+                                ? `Stake lost (-₦${detachedStake.toLocaleString()})`
+                                : `₦${detachedStake.toLocaleString()} refunded`;
+                        if (typeof addInAppNotification === 'function') {
+                            addInAppNotification(
+                                `Match Settled · ${detachedOutcome}`,
+                                `You ${Number(settled.your_score ?? score).toLocaleString()} – ${Number(settled.opponent_score ?? 0).toLocaleString()} ${settled.opponent_name || 'Opponent'} · ${detachedMoney}`,
+                                detachedOutcome === 'WIN' ? 'info' : detachedOutcome === 'LOSS' ? 'warning' : 'info',
+                                `duel-settled-${challenge.id}`,
+                                `duel_settled:${challenge.id}`,
+                                challenge.id
+                            );
+                        }
                         activeStakeChallenge = null;
                         await refreshWalletFromServer();
                         try {
@@ -6229,14 +6632,16 @@
                             oppAvatar = oppAvatar || profile.avatar;
                         }
 
+                        const settledPayout = Number(settled.payout) > 0 ? Number(settled.payout) : challenge.payout;
                         showMatchResultModal({
                             gameId: challenge.gameId,
                             stake: challenge.stake,
-                            payout: challenge.payout,
+                            payout: settledPayout,
                             myScore: Number(settled.your_score ?? score),
-                            oppScore: settled.opponent_score || 0,
+                            oppScore: Number(settled.opponent_score ?? 0),
                             oppName: oppName,
                             oppAvatar: oppAvatar,
+                            isTie: settled.is_tie === true,
                             winnerId: settled.is_tie ? null : (settled.won ? activeUser.id : (settled.opponent_id || 'opponent'))
                         });
 
@@ -6251,32 +6656,22 @@
                         }
                     } else if (settled) {
                         if (retryBtn) retryBtn.classList.add('hidden');
-                        // No opponent yet — stay queued and wait for realtime.
-                        //
-                        // When the pairing already happened, this player is no
-                        // searching any more: their opponent simply has no
-                        // finished yet. Saying "looking for another player"
-                        // here would send them back to the matchmaking board to
-                        // queue a second time while a real opponent is already
-                        // assigned.
-                        // REMOTE ASYNC: the run is over and has been submitted.
-                        // The rival is a separate player who may already have
-                        // played, or may accept this challenge later -- neither
-                        // of those is something to sit and wait for. This screen
-                        // is a result, not a waiting room, and it closes here.
+                        const oppScoreEl = document.getElementById('match-score-opponent');
+                        if (oppScoreEl) oppScoreEl.textContent = 'Waiting…';
                         if (subEl) {
                             subEl.textContent = wasSolo
-                                ? `Run submitted: ${score.toLocaleString()} pts. Any player can accept this ₦${challenge.stake.toLocaleString()} challenge and play their own run against it.`
+                                ? `Score submitted: ${submittedScore.toLocaleString()} pts. Any player can accept this ₦${challenge.stake.toLocaleString()} challenge and play their own run against it.`
                                 : settled.opponent_id
-                                ? `Score submitted — waiting for your opponent to finish. The match settles automatically when both scores are in.`
-                                : `Score submitted — waiting for an opponent. The match settles automatically when both scores are in.`;
+                                ? `Your score (${submittedScore.toLocaleString()} pts) is locked in. Waiting for your opponent to finish — the match settles automatically once both scores are in.`
+                                : `Your score (${submittedScore.toLocaleString()} pts) is locked in. Searching for an opponent — the match settles automatically once both scores are in.`;
                         }
                         if (titleEl) {
-                            titleEl.textContent = wasSolo ? 'Score Banked' : 'Score Submitted';
+                            titleEl.textContent = wasSolo
+                                ? 'Score Banked'
+                                : settled.opponent_id ? 'Waiting for Opponent' : 'Score Submitted';
                         }
                         if (homeBtn) homeBtn.classList.remove('hidden');
                         if (cancelBtn) cancelBtn.classList.remove('hidden');
-                        if (wasSolo && cancelBtn) cancelBtn.classList.remove('hidden');
                     }
                 }
                 if (!client || !activeUser?.id) {
@@ -7725,24 +8120,74 @@
                 color: tx.type === 'deposit' ? 'text-emerald-400 bg-emerald-400/20' : (tx.type === 'stake' ? 'text-amber-400 bg-amber-400/20' : 'text-cyan-400 bg-cyan-400/20')
             }));
 
+            const duels = (cachedStakeChallengeHistory || [])
+                .filter(item => item.outcome || item.isWaitingForOpponent)
+                .map(item => {
+                    const stake = Math.max(0, Number(item.stake) || 0);
+                    const payout = Number(item.payout) > 0 ? Number(item.payout) : Math.floor(stake * 1.8);
+                    const badgeText = item.outcome || 'WAITING FOR OPPONENT';
+                    const badgeClass = item.outcome === 'WON'
+                        ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+                        : item.outcome === 'LOST'
+                            ? 'border-rose-400/40 bg-rose-500/15 text-rose-300'
+                            : item.outcome === 'DRAW'
+                                ? 'border-slate-400/30 bg-slate-500/15 text-slate-200'
+                                : 'border-cyan-400/30 bg-cyan-500/15 text-cyan-200';
+                    const netText = item.outcome === 'WON'
+                        ? `+₦${Math.max(0, payout - stake).toLocaleString()}`
+                        : item.outcome === 'LOST'
+                            ? `-₦${stake.toLocaleString()}`
+                            : item.outcome === 'DRAW'
+                                ? '₦0 (Refunded)'
+                                : `₦${stake.toLocaleString()} staked`;
+                    const ts = item.settledAt || item.createdAt;
+                    const scorePart = item.score != null
+                        ? `${Number(item.score).toLocaleString()}${item.opponentScore != null ? ` vs ${Number(item.opponentScore).toLocaleString()}` : ''} pts · `
+                        : '';
+                    return {
+                        id: `DUEL-${item.id}`,
+                        kind: 'match',
+                        title: `${item.gameTitle} vs ${item.opponentName || 'Opponent'}`,
+                        detail: `${scorePart}${item.summary || `₦${stake.toLocaleString()} stake`}`,
+                        amount: netText,
+                        badge: badgeText,
+                        badgeClass,
+                        type: item.outcome ? item.outcome.toLowerCase() : 'waiting',
+                        timestamp: ts ? new Date(ts).toLocaleString() : 'Recent',
+                        sortTime: ts ? Date.parse(ts) || 0 : 0,
+                        icon: item.outcome === 'WON' ? 'fa-trophy' : item.outcome === 'LOST' ? 'fa-skull' : item.outcome === 'DRAW' ? 'fa-handshake' : 'fa-hourglass-half',
+                        color: item.outcome === 'WON'
+                            ? 'text-emerald-300 bg-emerald-400/20'
+                            : item.outcome === 'LOST'
+                                ? 'text-rose-300 bg-rose-400/20'
+                                : item.outcome === 'DRAW'
+                                    ? 'text-slate-200 bg-slate-400/20'
+                                    : 'text-cyan-300 bg-cyan-400/20'
+                    };
+                });
+
             const practice = readPracticeScores().map(ps => ({
                 id: 'PS-' + (ps.completedAt ? new Date(ps.completedAt).getTime() : Math.random().toString(36).slice(2, 8).toUpperCase()),
                 kind: 'match',
                 title: `${ps.game || 'Arcade'} Score Run`,
                 detail: `${(ps.score || 0).toLocaleString()} pts · ${ps.mode || 'Practice'}`,
                 amount: `${(ps.score || 0).toLocaleString()} pts`,
+                badge: '',
+                badgeClass: '',
                 type: 'match',
                 timestamp: ps.completedAt ? new Date(ps.completedAt).toLocaleString() : 'Recent',
+                sortTime: ps.completedAt ? Date.parse(ps.completedAt) || 0 : 0,
                 icon: 'fa-trophy',
                 color: 'text-fuchsia-400 bg-fuchsia-400/20'
             }));
 
-            return [...txs, ...practice];
+            return [...duels, ...txs, ...practice].sort((a, b) => (b.sortTime || 0) - (a.sortTime || 0));
         }
 
         function openActivityDetailsModal(filter = 'all') {
             const modal = document.getElementById('activity-details-modal');
             if (modal) modal.classList.remove('hidden');
+            if (!cachedStakeChallengeHistory.length) renderActiveChallenges();
             setActivityFilter(filter);
         }
 
@@ -7779,18 +8224,21 @@
             list.innerHTML = items.map(item => {
                 const jsonStr = encodeURIComponent(JSON.stringify(item));
                 return `
-                    <div onclick="openActivityReceiptFromParam('${jsonStr}')" class="app-row p-3.5 flex items-center justify-between rounded-2xl hover:border-cyan-400/50 cursor-pointer transition group">
+                    <div onclick="openActivityReceiptFromParam('${jsonStr}')" class="app-row p-3.5 flex items-center justify-between gap-2 rounded-2xl hover:border-cyan-400/50 cursor-pointer transition group">
                         <div class="flex items-center gap-3 min-w-0">
                             <div class="w-10 h-10 rounded-xl ${item.color} flex items-center justify-center shrink-0 text-sm">
                                 <i class="fa-solid ${item.icon}"></i>
                             </div>
                             <div class="min-w-0 text-left">
-                                <p class="text-xs font-bold text-white group-hover:text-cyan-300 transition truncate">${item.title}</p>
-                                <p class="text-[10px] text-slate-400 truncate">${item.detail}</p>
+                                <div class="flex items-center gap-1.5 min-w-0">
+                                    <p class="text-xs font-bold text-white group-hover:text-cyan-300 transition truncate">${escapeFeedAttribute(item.title)}</p>
+                                    ${item.badge ? `<span class="shrink-0 inline-flex items-center rounded-full border px-1.5 py-0.5 text-[8px] font-extrabold uppercase tracking-wide ${item.badgeClass}">${escapeFeedAttribute(item.badge)}</span>` : ''}
+                                </div>
+                                <p class="text-[10px] text-slate-400 truncate">${escapeFeedAttribute(item.detail)}</p>
                             </div>
                         </div>
                         <div class="text-right shrink-0">
-                            <p class="text-xs font-extrabold text-white">${item.amount}</p>
+                            <p class="text-xs font-extrabold text-white">${escapeFeedAttribute(item.amount)}</p>
                             <span class="text-[9px] text-slate-500 flex items-center justify-end gap-1">Details <i class="fa-solid fa-chevron-right text-[8px]"></i></span>
                         </div>
                     </div>
@@ -7818,7 +8266,7 @@
             if (titleEl) titleEl.textContent = data.title;
             if (amtEl) amtEl.textContent = data.amount || '0';
             if (typeEl) typeEl.textContent = data.kind ? data.kind.toUpperCase() : 'ACTIVITY';
-            if (statusEl) statusEl.textContent = 'COMPLETED';
+            if (statusEl) statusEl.textContent = data.badge || 'COMPLETED';
             if (timeEl) timeEl.textContent = data.timestamp;
             if (refEl) refEl.textContent = data.id || 'N/A';
 
@@ -7840,17 +8288,20 @@
             container.innerHTML = items.map(item => {
                 const jsonStr = encodeURIComponent(JSON.stringify(item));
                 return `
-                    <div onclick="openActivityReceiptFromParam('${jsonStr}')" class="flex items-center justify-between p-2.5 rounded-xl bg-black/30 border border-white/5 hover:border-cyan-400/40 cursor-pointer transition">
+                    <div onclick="openActivityReceiptFromParam('${jsonStr}')" class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-black/30 border border-white/5 hover:border-cyan-400/40 cursor-pointer transition">
                         <div class="flex items-center gap-2.5 min-w-0">
                             <div class="w-7 h-7 rounded-lg ${item.color} flex items-center justify-center text-xs shrink-0">
                                 <i class="fa-solid ${item.icon}"></i>
                             </div>
                             <div class="min-w-0 text-left">
-                                <p class="text-[11px] font-bold text-white truncate">${item.title}</p>
-                                <p class="text-[9px] text-slate-400 truncate">${item.timestamp}</p>
+                                <div class="flex items-center gap-1.5 min-w-0">
+                                    <p class="text-[11px] font-bold text-white truncate">${escapeFeedAttribute(item.title)}</p>
+                                    ${item.badge ? `<span class="shrink-0 inline-flex items-center rounded-full border px-1.5 py-0.5 text-[8px] font-extrabold uppercase tracking-wide ${item.badgeClass}">${escapeFeedAttribute(item.badge)}</span>` : ''}
+                                </div>
+                                <p class="text-[9px] text-slate-400 truncate">${escapeFeedAttribute(item.timestamp)}</p>
                             </div>
                         </div>
-                        <span class="text-xs font-extrabold text-cyan-300 shrink-0 ml-2">${item.amount}</span>
+                        <span class="text-xs font-extrabold text-cyan-300 shrink-0 ml-2">${escapeFeedAttribute(item.amount)}</span>
                     </div>
                 `;
             }).join('');
