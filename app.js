@@ -6041,22 +6041,56 @@
             document.getElementById('match-timer').innerText = '00:00';
             document.getElementById('arena-mode-badge').innerText = 'Finalizing score...';
             const gameFrame = document.getElementById('oddzone-game-frame');
+            // Snapshot the verified score before asking a module to stop: some
+            // games clear their live counter as part of __oddzoneEnd().
+            const liveScore = preRunScoreIgnored ? readActiveGameScore() : 0;
+            const finalScore = Math.max(bankedGameScore, liveScore);
+            activeGameScore = finalScore;
+            bankedGameScore = finalScore;
             try {
                 gameFrame.contentWindow.__oddzoneEnd?.();
             } catch (error) {
                 console.error('Unable to stop the active game cleanly', error);
             }
-            // __oddzoneEnd() can zero the game's own counter (that is how these
-            // games freeze the board), so take the banked high-water mark too.
-            // The live reading is only honoured once the boot guard is clear:
-            // before that it is the previous rack's leftover total.
-            const liveScore = preRunScoreIgnored ? readActiveGameScore() : 0;
-            const finalScore = Math.max(bankedGameScore, liveScore);
-            activeGameScore = finalScore;
-            bankedGameScore = finalScore;
             finishTimedMatch(finalScore).catch(error => {
                 console.error('Could not finalise the timed match:', error);
             });
+        }
+
+        async function submitDuelScoreWithRetry(client, challengeId, score) {
+            const maxAttempts = 3;
+            const timeoutMs = 4000;
+            let lastError = null;
+            for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                let timeoutId;
+                try {
+                    const response = await Promise.race([
+                        client.rpc('settle_duel', {
+                            p_challenge_id: challengeId,
+                            p_score: score
+                        }),
+                        new Promise((resolve, reject) => {
+                            timeoutId = setTimeout(
+                                () => reject(new Error('Score submission timed out.')),
+                                timeoutMs
+                            );
+                        })
+                    ]);
+                    if (response.error) throw response.error;
+                    if (!response.data || typeof response.data !== 'object') {
+                        throw new Error('The server returned no score submission result.');
+                    }
+                    return response.data;
+                } catch (error) {
+                    lastError = error;
+                    if (attempt < maxAttempts - 1) {
+                        await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
+                    }
+                } finally {
+                    clearTimeout(timeoutId);
+                }
+            }
+            throw lastError || new Error('Could not submit the final score.');
         }
 
         async function finishTimedMatch(score) {
@@ -6128,18 +6162,31 @@
                 const client = getSupabaseAuthClient();
                 if (client && activeUser.id) {
                     let settled = null;
+                    const submittedScore = Number.isSafeInteger(challenge.finalScore)
+                        ? challenge.finalScore
+                        : Math.max(0, Math.floor(Number(score) || 0));
+                    challenge.finalScore = submittedScore;
+                    challenge.score = submittedScore;
+                    challenge.status = 'queued';
+                    if (titleEl) titleEl.textContent = 'Submitting Score...';
+                    if (subEl) subEl.textContent = 'Submitting your final score securely...';
                     try {
-                        const { data, error } = await client.rpc('settle_duel', {
-                            p_challenge_id: challenge.id,
-                            p_score: score
-                        });
-                        if (error) throw error;
-                        settled = data;
-                        if (settled) void sendStakeMatchPush(challenge.id);
+                        if (matchGameId === '8ball') {
+                            const { data, error } = await client.rpc('settle_duel', {
+                                p_challenge_id: challenge.id,
+                                p_score: submittedScore
+                            });
+                            if (error) throw error;
+                            settled = data;
+                        } else {
+                            settled = await submitDuelScoreWithRetry(client, challenge.id, submittedScore);
+                        }
+                        if (settled?.matched) void sendStakeMatchPush(challenge.id);
                     } catch (e) {
                         console.warn('settle_duel failed:', e);
+                        if (titleEl) titleEl.textContent = 'Score Not Submitted';
                         if (subEl) {
-                            subEl.textContent = 'Could not reach the server to submit your score. Your stake is safe — please try again.';
+                            subEl.textContent = 'We could not confirm your final score. Your saved score and stake are safe — retry submission when connected.';
                         }
                         if (retryBtn) retryBtn.classList.remove('hidden');
                     }
@@ -6199,10 +6246,12 @@
                         if (subEl) {
                             subEl.textContent = wasSolo
                                 ? `Run submitted: ${score.toLocaleString()} pts. Any player can accept this ₦${challenge.stake.toLocaleString()} challenge and play their own run against it.`
-                                : `Run submitted: ${score.toLocaleString()} pts. The winner is decided on the server once both runs are in.`;
+                                : settled.opponent_id
+                                ? `Score submitted — waiting for your opponent to finish. The match settles automatically when both scores are in.`
+                                : `Score submitted — waiting for an opponent. The match settles automatically when both scores are in.`;
                         }
                         if (titleEl) {
-                            titleEl.textContent = wasSolo ? 'Score Banked' : 'Run Submitted';
+                            titleEl.textContent = wasSolo ? 'Score Banked' : 'Score Submitted';
                         }
                         if (homeBtn) homeBtn.classList.remove('hidden');
                         if (cancelBtn) cancelBtn.classList.remove('hidden');
@@ -6210,7 +6259,8 @@
                     }
                 }
                 if (!client && retryBtn) {
-                    if (subEl) subEl.textContent = 'Could not reach the server to submit your score. Your stake is safe — retry when connected.';
+                    if (titleEl) titleEl.textContent = 'Score Not Submitted';
+                    if (subEl) subEl.textContent = 'Could not reach the server to submit your score. Your saved score and stake are safe — retry when connected.';
                     retryBtn.classList.remove('hidden');
                 }
                 renderActiveChallenges();
@@ -6385,7 +6435,7 @@
         async function retryStakeScoreSubmission() {
             if (stakeScoreRetryInProgress) return;
             const challenge = activeStakeChallenge;
-            const score = Number(challenge?.score);
+            const score = Number(challenge?.finalScore ?? challenge?.score);
             if (!challenge || !Number.isSafeInteger(score) || score < 0) {
                 const subEl = document.getElementById('matchmaking-status-sub');
                 if (subEl) subEl.textContent = 'There is no saved score available to retry.';
