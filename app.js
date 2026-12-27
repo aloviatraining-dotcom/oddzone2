@@ -5883,15 +5883,24 @@
                 // as soon as it has loaded, and play begins on its own.
                 pendingLaunchInfo = { mode, gameId: game.id };
                 pendingTimedMatchMode = mode;
-                // The arena clock starts BEFORE the start hand-off starts the
-                // game. A module can report its very first loss within a few
-                // frames of starting; with the clock created afterwards that
-                // result landed on a null activeTimedMatch and was dropped.
-                startTimedMatch(mode, null, game.id);
+                if (activeTimedMatch && !activeTimedMatch.completed && activeTimedMatch.gameId === game.id) {
+                    activeTimedMatch.frameReady = true;
+                } else {
+                    startTimedMatch(mode, null, game.id);
+                    if (activeTimedMatch) activeTimedMatch.frameReady = true;
+                }
                 startArenaMatchNow();
             };
             frame.src = `${encodeURI(buildGameUrl(game.path))}?${buildGameQuery(game, mode)}`;
             document.getElementById('game-arena-modal').classList.remove('hidden');
+            const exitBtn = document.getElementById('arena-exit-btn');
+            if (exitBtn) exitBtn.disabled = false;
+            if (game.id !== '8ball') {
+                // Start the monotonic countdown on match mount so a slow or
+                // missed iframe load event never leaves the timer frozen.
+                startTimedMatch(mode, null, game.id);
+                if (activeTimedMatch) activeTimedMatch.frameReady = false;
+            }
             frame.onerror = () => showGameLoadError(game, `Could not load ${game.path}.`);
             // The start overlay is only a safety net: every launch path hides
             // it, so it can never sit on top of a live table.
@@ -6152,6 +6161,11 @@
             clearTimeout(gameRestartTimer);
             clearTimeout(gameOverBannerTimer);
             pendingTimedMatchMode = null;
+            isGamePaused = false;
+            pauseStartedAt = 0;
+            document.getElementById('arena-pause-overlay')?.classList.add('hidden');
+            const pauseIcon = document.getElementById('arena-pause-icon');
+            if (pauseIcon) pauseIcon.className = 'fa-solid fa-pause text-xs text-slate-300';
             // A fresh run starts with nothing banked. Whatever the frame holds
             // right now is either 0 or the previous run's leftover total -- a
             // module restarts its own counter AFTER this point. Banking it
@@ -6165,32 +6179,19 @@
             // game itself on the first shot; every other game keeps 2 minutes.
             const runDurationMs = gameId === '8ball' ? POOL_RUN_DURATION_MS : MATCH_DURATION_MS;
             const formatRunDuration = () => gameId === '8ball' ? '01:00' : '02:00';
-            // A live 2-player duel must not burn its clock while the rival is
-            // still connecting: the game module raises the "Waiting for
-            // Opponent" overlay and only calls __oddzoneMatchReady() once
-            // presence confirms both seats are in the room. Until then the
-            // match is HELD — created, displayed, but with no deadline.
-            //
-            // …UNLESS pairMatchId is set. A live duel that was paired with an
-            // ASYNC challenger already holds a finished rack ("score & play
-            // solo"): score_waiting tells us whose turn is already banked, and
-            // idle_waiting is how long they have been away. There is nobody to
-            // wait for -- the opponent's score is on the row -- so the clock
-            // starts immediately and the game module re-racks or plays the
-            // other seat's turn (see bootLiveDuel() in 8-ball-pool.html).
-            // An 8-Ball run ALWAYS starts held: its one minute begins on the
-            // player's first shot, never on load and never while a rival is
-            // still connecting. The game calls __oddzoneStart()/reports the
-            // first shot and releaseHeldMatch() takes it from there.
             const holdForOpponent = (mode === 'stake' && !!matchId && isLiveDuelGame(gameId))
                 || (gameId === '8ball' && (mode === 'stake' || mode === 'practice'));
+            const nowMs = Date.now();
             activeTimedMatch = {
                 mode,
                 matchId,
                 gameId,
+                endTime: holdForOpponent ? null : nowMs + runDurationMs,
                 deadline: holdForOpponent ? null : performance.now() + runDurationMs,
                 durationMs: runDurationMs,
                 held: holdForOpponent,
+                frameReady: gameId === '8ball',
+                autoSubmitted: false,
                 ending: false,
                 completed: false,
                 restarts: 0,
@@ -6295,8 +6296,9 @@
             // The run is live from here: the frame's boot guard is over, so its
             // counter is this rack's score and not the previous one's.
             preRunScoreIgnored = true;
-            activeTimedMatch.deadline = performance.now()
-                + (activeTimedMatch.durationMs || MATCH_DURATION_MS);
+            const heldDurationMs = activeTimedMatch.durationMs || MATCH_DURATION_MS;
+            activeTimedMatch.endTime = Date.now() + heldDurationMs;
+            activeTimedMatch.deadline = performance.now() + heldDurationMs;
             document.getElementById('match-timer').classList.remove('held');
             document.getElementById('arena-mode-badge').innerText = activeTimedMatch.gameId === '8ball'
                 ? (activeTimedMatch.mode === 'practice' ? '1-Minute Practice' : '1-Minute Run')
@@ -6343,13 +6345,12 @@
             if (activeTimedMatch.held) return; // created, but waiting for the opponent
             if (isGamePaused) return; // hold timer during pause
 
-            const liveScore = readActiveGameScore();
-            if (liveScore > bankedGameScore) bankedGameScore = liveScore;
-            activeGameScore = bankedGameScore;
-            if (activeGameScore > lastReportedScore) lastReportedScore = activeGameScore;
-            // The header must always show the score as it is earned -- both the
-            // big number and the mode line's running total. Write the DOM only
-            // when the number changes, so a 10 Hz tick cannot fight the paint.
+            if (activeTimedMatch.frameReady !== false) {
+                const liveScore = readActiveGameScore();
+                if (liveScore > bankedGameScore) bankedGameScore = liveScore;
+                activeGameScore = bankedGameScore;
+                if (activeGameScore > lastReportedScore) lastReportedScore = activeGameScore;
+            }
             if (shownHeaderScore !== activeGameScore) updateScoreboard(activeGameScore);
             if (activeTimedMatch.gameId !== '8ball' && !activeTimedMatch.lost) {
                 const modeEl = document.getElementById('scoreboard-mode');
@@ -6358,7 +6359,7 @@
                 }
             }
 
-            if (checkActiveGameLoss()) {
+            if (activeTimedMatch.frameReady !== false && checkActiveGameLoss()) {
                 handleGameOverInsideRun();
                 return;
             }
@@ -6376,24 +6377,41 @@
                 }
                 // No answer from the module: fall through to the arena clock.
             }
-            const remainingMs = Math.max(0, activeTimedMatch.deadline - performance.now());
+            const remainingMs = Number.isFinite(activeTimedMatch.endTime)
+                ? Math.max(0, activeTimedMatch.endTime - Date.now())
+                : Math.max(0, (activeTimedMatch.deadline || 0) - performance.now());
             const remainingSeconds = Math.ceil(remainingMs / 1000);
             const minutes = Math.floor(remainingSeconds / 60).toString().padStart(2, '0');
             const seconds = (remainingSeconds % 60).toString().padStart(2, '0');
             document.getElementById('match-timer').innerText = `${minutes}:${seconds}`;
-            if (remainingMs === 0) endTimedMatch();
+            if (remainingMs <= 0 && !activeTimedMatch.autoSubmitted) {
+                activeTimedMatch.autoSubmitted = true;
+                endTimedMatch();
+            }
+        }
+
+        function ensureStakeAttemptKey(challenge) {
+            if (!challenge) return null;
+            if (!challenge.attemptId) {
+                challenge.attemptId = (typeof createStakeRequestId === 'function')
+                    ? createStakeRequestId()
+                    : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+            }
+            challenge.idempotencyKey = `${challenge.id}:${challenge.attemptId}`;
+            return challenge.idempotencyKey;
         }
 
         function endTimedMatch() {
             if (!activeTimedMatch || activeTimedMatch.ending) return;
             activeTimedMatch.ending = true;
+            activeTimedMatch.autoSubmitted = true;
+            clearInterval(matchTimerInterval);
+            clearTimeout(matchFinishFallback);
             clearTimeout(gameRestartTimer);
             clearTimeout(gameOverBannerTimer);
             document.getElementById('match-timer').innerText = '00:00';
             document.getElementById('arena-mode-badge').innerText = 'Finalizing score...';
             const gameFrame = document.getElementById('oddzone-game-frame');
-            // Snapshot the verified score before asking a module to stop: some
-            // games clear their live counter as part of __oddzoneEnd().
             const isPoolMatch = activeTimedMatch.gameId === '8ball';
             const liveScore = (!isPoolMatch || preRunScoreIgnored) ? readActiveGameScore() : 0;
             const finalScore = Math.max(bankedGameScore, lastReportedScore, liveScore);
@@ -6403,6 +6421,27 @@
             if (!isPoolMatch && activeStakeChallenge) {
                 activeStakeChallenge.finalScore = finalScore;
                 activeStakeChallenge.score = finalScore;
+                ensureStakeAttemptKey(activeStakeChallenge);
+            }
+            if (!isPoolMatch) {
+                // Hard 10-second guard so the header can never stay stuck on "Finalizing score...".
+                const fallbackChallenge = activeStakeChallenge;
+                matchFinishFallback = setTimeout(() => {
+                    if (!fallbackChallenge || fallbackChallenge.finalizationSettled) return;
+                    if (fallbackChallenge.finalizationDetached) return;
+                    fallbackChallenge.finalizationInFlight = false;
+                    closeGameArena();
+                    const mm = document.getElementById('matchmaking-modal');
+                    if (mm) mm.classList.remove('hidden');
+                    const titleEl = document.getElementById('matchmaking-status-title');
+                    const subEl = document.getElementById('matchmaking-status-sub');
+                    const retryBtn = document.getElementById('matchmaking-retry-score-btn');
+                    const homeBtn = document.getElementById('matchmaking-home-btn');
+                    if (titleEl) titleEl.textContent = 'Score Not Submitted';
+                    if (subEl) subEl.textContent = 'Submission took too long. Your saved score is safe — retry submission or exit to lobby.';
+                    if (retryBtn) retryBtn.classList.remove('hidden');
+                    if (homeBtn) homeBtn.classList.remove('hidden');
+                }, 10000);
             }
             try {
                 gameFrame.contentWindow.__oddzoneEnd?.();
@@ -6410,6 +6449,7 @@
                 console.error('Unable to stop the active game cleanly', error);
             }
             finishTimedMatch(finalScore).catch(error => {
+                clearTimeout(matchFinishFallback);
                 console.error('Could not finalise the timed match:', error);
                 if (!isPoolMatch && activeStakeChallenge) {
                     activeStakeChallenge.finalizationInFlight = false;
@@ -6428,11 +6468,18 @@
             });
         }
 
-        async function submitDuelScoreWithRetry(client, challengeId, score, onAttempt = null) {
+        async function submitDuelScoreWithRetry(client, challengeId, score, onAttempt = null, idempotencyKey = null) {
             const maxAttempts = 3;
-            const timeoutMs = 5000;
+            const totalBudgetMs = 9000;
+            const startedAt = Date.now();
             let lastError = null;
             for (let attempt = 0; attempt < maxAttempts; attempt++) {
+                const remainingMs = totalBudgetMs - (Date.now() - startedAt);
+                if (remainingMs <= 250) {
+                    lastError = lastError || new Error('Score submission timed out.');
+                    break;
+                }
+                const attemptTimeoutMs = Math.min(4000, remainingMs);
                 if (typeof onAttempt === 'function') onAttempt(attempt + 1, maxAttempts);
                 let timeoutId;
                 try {
@@ -6444,7 +6491,7 @@
                         new Promise((resolve, reject) => {
                             timeoutId = setTimeout(
                                 () => reject(new Error('Score submission timed out.')),
-                                timeoutMs
+                                attemptTimeoutMs
                             );
                         })
                     ]);
@@ -6458,10 +6505,14 @@
                     const message = String(error?.message || '');
                     const nonRetryable = /not found for this player|cancelled|must be signed in|non-negative final score/i.test(message);
                     if (nonRetryable || attempt >= maxAttempts - 1) break;
-                    await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+                    const backoffMs = Math.min(350 * (attempt + 1), Math.max(0, totalBudgetMs - (Date.now() - startedAt) - 500));
+                    if (backoffMs > 0) await new Promise(resolve => setTimeout(resolve, backoffMs));
                 } finally {
                     clearTimeout(timeoutId);
                 }
+            }
+            if (idempotencyKey) {
+                console.warn('[OddZone] Duel score submission exhausted retries for key:', idempotencyKey);
             }
             throw lastError || new Error('Could not submit the final score.');
         }
@@ -6497,11 +6548,14 @@
                 challenge.score = score;
                 challenge.status = 'queued';
                 challenge.finalizationInFlight = true;
+                challenge.finalizationSettled = false;
+                const attemptKey = ensureStakeAttemptKey(challenge);
 
-                // Close game, open matchmaking modal
+                // Close game; only show matchmaking modal if the user has not already exited to lobby.
+                const wasDetached = challenge.finalizationDetached === true;
                 closeGameArena();
                 const mm = document.getElementById('matchmaking-modal');
-                if (mm) mm.classList.remove('hidden');
+                if (mm && !wasDetached) mm.classList.remove('hidden');
                 const titleEl = document.getElementById('matchmaking-status-title');
                 const subEl = document.getElementById('matchmaking-status-sub');
                 const homeBtn = document.getElementById('matchmaking-home-btn');
@@ -6564,11 +6618,16 @@
                                     if (subEl) subEl.textContent = attempt > 1
                                         ? `Reconnecting to submit your ${submittedScore.toLocaleString()} pts securely...`
                                         : `Submitting your final score (${submittedScore.toLocaleString()} pts) securely...`;
-                                }
+                                },
+                                attemptKey
                             );
                         }
+                        challenge.finalizationSettled = true;
+                        clearTimeout(matchFinishFallback);
                         if (settled?.matched) void sendStakeMatchPush(challenge.id);
                     } catch (e) {
+                        challenge.finalizationSettled = true;
+                        clearTimeout(matchFinishFallback);
                         console.warn('settle_duel failed:', e);
                         if (titleEl) titleEl.textContent = 'Score Not Submitted';
                         if (subEl) {
@@ -6945,11 +7004,17 @@
                     document.getElementById('stake-exit-confirm-modal')?.classList.remove('hidden');
                     return;
                 }
-                if (!finalizing && activeTimedMatch && !isGamePaused) toggleInGamePause();
+                const exitConfirm = document.getElementById('stake-exit-confirm-modal');
+                const resultVisible = !document.getElementById('run-result-overlay')?.classList.contains('hidden');
+                // Clicking X during finalizing, pause, game-over, or when the exit sheet
+                // is already visible closes immediately and keeps submission running in background.
+                if (finalizing || isGamePaused || resultVisible || (exitConfirm && !exitConfirm.classList.contains('hidden'))) {
+                    forceExitToLobby();
+                    return;
+                }
+                if (activeTimedMatch && !isGamePaused) toggleInGamePause();
                 const scoreEl = document.getElementById('stake-exit-score');
-                const curScore = finalizing
-                    ? (challenge?.finalScore ?? activeGameScore)
-                    : readActiveGameScore();
+                const curScore = readActiveGameScore();
                 if (scoreEl) scoreEl.textContent = Number(curScore).toLocaleString();
                 const title = document.getElementById('stake-exit-confirm-title');
                 const copy = document.getElementById('stake-exit-confirm-copy');
@@ -6957,17 +7022,13 @@
                 const keepButton = document.getElementById('stake-exit-keep-btn');
                 const lobbyButton = document.getElementById('stake-exit-lobby-btn');
                 const lobbyLabel = document.getElementById('stake-exit-lobby-label');
-                if (title) title.textContent = finalizing ? 'Score Is Finalizing' : 'Submit Your Score?';
-                if (copy) copy.textContent = finalizing
-                    ? 'Your final score is being submitted. You can leave for the lobby while processing continues.'
-                    : 'Finish this run and submit your current score, or keep playing.';
-                if (submitButton) submitButton.classList.toggle('hidden', finalizing);
-                if (keepButton) keepButton.classList.toggle('hidden', finalizing);
-                if (lobbyButton) lobbyButton.classList.toggle('hidden', isPoolMatch);
-                if (lobbyLabel) lobbyLabel.textContent = finalizing
-                    ? 'Exit to Lobby'
-                    : 'Exit to Lobby & Submit Score';
-                document.getElementById('stake-exit-confirm-modal')?.classList.remove('hidden');
+                if (title) title.textContent = 'Submit Your Score?';
+                if (copy) copy.textContent = 'Finish this run and submit your current score, or exit directly to the lobby.';
+                if (submitButton) submitButton.classList.remove('hidden');
+                if (keepButton) keepButton.classList.remove('hidden');
+                if (lobbyButton) lobbyButton.classList.remove('hidden');
+                if (lobbyLabel) lobbyLabel.textContent = 'Exit to Lobby & Submit Score';
+                exitConfirm?.classList.remove('hidden');
             } else {
                 // A free or practice run that is still going has a score worth
                 // keeping: close via the banked result, not by silently
@@ -7012,7 +7073,10 @@
         function forceExitToLobby() {
             const challenge = activeStakeChallenge;
             if (activeTimedMatch?.gameId === '8ball' || challenge?.gameId === '8ball') return;
-            if (challenge) challenge.finalizationDetached = true;
+            if (challenge) {
+                challenge.finalizationDetached = true;
+                ensureStakeAttemptKey(challenge);
+            }
             document.getElementById('stake-exit-confirm-modal')?.classList.add('hidden');
 
             if (activeTimedMatch?.mode === 'stake'
@@ -7056,8 +7120,11 @@
             // The arena is gone: the banner (and its countdown) belongs to the
             // lobby, not to a table the player has left.
             stopPoolTurnCountdown();
+            hideArenaLoading();
             document.getElementById('arena-pause-overlay')?.classList.add('hidden');
             document.getElementById('stake-exit-confirm-modal')?.classList.add('hidden');
+            const exitBtn = document.getElementById('arena-exit-btn');
+            if (exitBtn) exitBtn.disabled = false;
             hideRunResultOverlay();
             const pauseIcon = document.getElementById('arena-pause-icon');
             if (pauseIcon) pauseIcon.className = 'fa-solid fa-pause text-xs';
@@ -7428,7 +7495,12 @@
             } else {
                 if (activeTimedMatch && pauseStartedAt > 0) {
                     const pausedDuration = performance.now() - pauseStartedAt;
-                    activeTimedMatch.deadline += pausedDuration;
+                    if (Number.isFinite(activeTimedMatch.endTime)) {
+                        activeTimedMatch.endTime += pausedDuration;
+                    }
+                    if (Number.isFinite(activeTimedMatch.deadline)) {
+                        activeTimedMatch.deadline += pausedDuration;
+                    }
                 }
                 pauseStartedAt = 0;
                 if (overlay) overlay.classList.add('hidden');

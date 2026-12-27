@@ -1322,7 +1322,7 @@
              (z-[60]) and the matchmaking/result overlays (z-50). Opening a
              challenge used to open the match *under* the still-visible list. -->
         <div id="game-arena-modal" class="absolute inset-0 bg-darkBg z-[70] flex flex-col hidden">
-            <div id="game-arena-header" class="bg-cardBg px-4 py-3 border-b border-white/10 flex justify-between items-center shrink-0">
+            <div id="game-arena-header" class="relative z-[60] pointer-events-auto bg-cardBg px-4 py-3 border-b border-white/10 flex justify-between items-center shrink-0">
                 <div class="flex items-center space-x-2">
                     <span id="arena-game-title" class="font-bold text-sm">Game Title</span>
                     <span id="arena-mode-badge" class="text-[10px] bg-accentGreen/10 text-accentGreen px-2 py-0.5 rounded font-bold">1v1 Battle</span>
@@ -1334,7 +1334,7 @@
                     <button type="button" id="arena-pause-btn" onclick="toggleInGamePause()" class="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center text-slate-300 hover:bg-white/10 transition" aria-label="Pause game">
                         <i id="arena-pause-icon" class="fa-solid fa-pause text-xs"></i>
                     </button>
-                    <button type="button" id="arena-exit-btn" onclick="handleArenaCloseClick()" class="w-8 h-8 rounded-full bg-white/5 flex items-center justify-center text-slate-300 hover:bg-white/10 transition" aria-label="Exit game">
+                    <button type="button" id="arena-exit-btn" onclick="handleArenaCloseClick()" class="relative z-[61] pointer-events-auto cursor-pointer w-8 h-8 rounded-full bg-white/5 flex items-center justify-center text-slate-300 hover:bg-white/10 transition" aria-label="Exit game">
                         <i class="fa-solid fa-xmark"></i>
                     </button>
                 </div>
@@ -1918,7 +1918,7 @@
          handler on this page undefined. A same-origin external file is fetched
          normally there. defer runs it after parsing, before DOMContentLoaded,
          so all the ids it wires up already exist. -->
-    <script src="./app.js" defer></script>
+    <script src="./app.js?v=20261227-2" defer></script>
     <script>
         // Tiny diagnostic only (never the app): if app.js was blocked, say so.
         window.addEventListener('load', function () {
