@@ -2263,6 +2263,111 @@
             }
         }
 
+        let depositSuccessBalanceFrame = 0;
+        let depositSuccessConfettiFrame = 0;
+        let depositSuccessSparkleTimeout = 0;
+
+        function clearDepositSuccessEffects() {
+            if (depositSuccessBalanceFrame) cancelAnimationFrame(depositSuccessBalanceFrame);
+            if (depositSuccessConfettiFrame) cancelAnimationFrame(depositSuccessConfettiFrame);
+            if (depositSuccessSparkleTimeout) clearTimeout(depositSuccessSparkleTimeout);
+            depositSuccessBalanceFrame = 0;
+            depositSuccessConfettiFrame = 0;
+            depositSuccessSparkleTimeout = 0;
+            document.querySelector('.deposit-success-card')?.classList.remove('is-celebrating');
+            const canvas = document.getElementById('deposit-success-confetti');
+            const context = canvas?.getContext('2d');
+            if (canvas && context) context.clearRect(0, 0, canvas.width, canvas.height);
+        }
+
+        function animateDepositSuccessBalance(balance) {
+            const balanceEl = document.getElementById('deposit-success-balance');
+            if (!balanceEl) return;
+            const target = Math.max(0, Number(balance) || 0);
+            const formatNaira = value => `₦${Math.round(value).toLocaleString()}`;
+            const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            if (reduceMotion) {
+                balanceEl.textContent = formatNaira(target);
+                return;
+            }
+            balanceEl.textContent = formatNaira(0);
+            const startedAt = performance.now();
+            const duration = 700;
+            const tick = now => {
+                const progress = Math.min(1, (now - startedAt) / duration);
+                const eased = 1 - Math.pow(1 - progress, 3);
+                balanceEl.textContent = formatNaira(target * eased);
+                if (progress < 1) {
+                    depositSuccessBalanceFrame = requestAnimationFrame(tick);
+                } else {
+                    depositSuccessBalanceFrame = 0;
+                }
+            };
+            depositSuccessBalanceFrame = requestAnimationFrame(tick);
+        }
+
+        function launchDepositSuccessConfetti() {
+            const canvas = document.getElementById('deposit-success-confetti');
+            const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+            if (!canvas || reduceMotion) return;
+            const bounds = canvas.getBoundingClientRect();
+            const width = bounds.width;
+            const height = bounds.height;
+            const context = canvas.getContext('2d');
+            if (!context || width <= 0 || height <= 0) return;
+
+            const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+            canvas.width = Math.round(width * pixelRatio);
+            canvas.height = Math.round(height * pixelRatio);
+            context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+            const colors = ['#fbbf24', '#fde68a', '#34d399', '#10b981', '#22d3ee', '#67e8f9'];
+            const particles = Array.from({ length: 72 }, () => {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 1.6 + Math.random() * 5.8;
+                return {
+                    x: width / 2,
+                    y: height * 0.36,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed - 1.5,
+                    gravity: 0.07 + Math.random() * 0.09,
+                    size: 3 + Math.random() * 5,
+                    rotation: Math.random() * Math.PI,
+                    spin: (Math.random() - 0.5) * 0.18,
+                    color: colors[Math.floor(Math.random() * colors.length)],
+                    life: 1500 + Math.random() * 700
+                };
+            });
+            const startedAt = performance.now();
+            const draw = now => {
+                const elapsed = now - startedAt;
+                context.clearRect(0, 0, width, height);
+                for (const particle of particles) {
+                    const age = elapsed / particle.life;
+                    if (age >= 1) continue;
+                    particle.x += particle.vx;
+                    particle.y += particle.vy;
+                    particle.vy += particle.gravity;
+                    particle.vx *= 0.992;
+                    particle.rotation += particle.spin;
+                    context.globalAlpha = Math.min(1, (1 - age) * 1.8);
+                    context.fillStyle = particle.color;
+                    context.save();
+                    context.translate(particle.x, particle.y);
+                    context.rotate(particle.rotation);
+                    context.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size * 1.5);
+                    context.restore();
+                }
+                context.globalAlpha = 1;
+                if (elapsed < 2300) {
+                    depositSuccessConfettiFrame = requestAnimationFrame(draw);
+                } else {
+                    context.clearRect(0, 0, width, height);
+                    depositSuccessConfettiFrame = 0;
+                }
+            };
+            depositSuccessConfettiFrame = requestAnimationFrame(draw);
+        }
+
         function showDepositSuccessModal(credited) {
             const modal = document.getElementById('deposit-success-modal');
             if (!modal) {
@@ -2281,32 +2386,41 @@
             const bonusBalance = document.getElementById('deposit-success-bonus-balance');
             const playthrough = document.getElementById('deposit-success-playthrough');
             if (amountEl) amountEl.textContent = formatNaira(amount);
-            if (balanceEl) balanceEl.textContent = formatNaira(userWalletBalance);
+            if (balanceEl) balanceEl.textContent = formatNaira(0);
 
             const hasBonusDetails = bonus > 0 || userWalletBonusBalance > 0 || userBonusWagerTarget > 0;
             bonusPanel?.classList.toggle('hidden', !hasBonusDetails);
             bonusCredit?.classList.toggle('hidden', bonus <= 0);
             if (bonusCredit && bonus > 0) {
-                bonusCredit.textContent = `+${formatNaira(bonus)} bonus credited for match play`;
+                bonusCredit.textContent = `+${formatNaira(bonus)} Bonus Credited!`;
             }
             if (bonusBalance) {
                 bonusBalance.textContent = `Bonus balance: ${formatNaira(userWalletBonusBalance)}`;
             }
             if (playthrough) {
                 playthrough.textContent = userBonusWagerTarget > 0
-                    ? `Unlock progress: ${formatNaira(userBonusWagerProgress)} / ${formatNaira(userBonusWagerTarget)} played against unique opponents.`
+                    ? `Unlock progress: ${formatNaira(userBonusWagerProgress)} / ${formatNaira(userBonusWagerTarget)} — Play match stakes against different opponents (6× bonus) to unlock for withdrawal.`
                     : '';
                 playthrough.classList.toggle('hidden', userBonusWagerTarget <= 0);
             }
 
+            clearDepositSuccessEffects();
             closeDepositModal();
             modal.classList.remove('hidden');
             modal.classList.add('is-open');
             modal.setAttribute('aria-hidden', 'false');
+            document.querySelector('.deposit-success-card')?.classList.add('is-celebrating');
+            animateDepositSuccessBalance(userWalletBalance);
+            launchDepositSuccessConfetti();
+            depositSuccessSparkleTimeout = setTimeout(() => {
+                document.querySelector('.deposit-success-card')?.classList.remove('is-celebrating');
+                depositSuccessSparkleTimeout = 0;
+            }, 2700);
             document.getElementById('deposit-success-enter')?.focus();
         }
 
         function closeDepositSuccessModal(enterLobby = false) {
+            clearDepositSuccessEffects();
             const modal = document.getElementById('deposit-success-modal');
             if (modal) {
                 modal.classList.remove('is-open');
