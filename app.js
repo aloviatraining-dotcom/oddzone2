@@ -3531,14 +3531,55 @@
         const POOL_MATCH_GAME = '8ball';
         const POOL_ROOM_STALE_MINUTES = 30;
         const POOL_TURN_DEADLINE_MS = 30 * 60 * 1000;
-        const DUEL_RESPONSE_DEADLINE_MS = 5 * 60 * 60 * 1000;
+        const DUEL_RESPONSE_DEADLINE_MS = 30 * 60 * 1000;
         let poolStatusChallengeId = null;
         let poolTurnCountdownInterval = null;
         const poolTurnExpiryRefreshAt = new Map();
+        let lastGlobalDuelReconcileAt = 0;
+        let duelReconcileRpcUnavailable = false;
         let cachedStakeChallengeHistory = [];
 
+        function getDuelMatchDeadlineMs(challenge, opponentSubmittedAt = null) {
+            if (!challenge) return null;
+            const serverDeadline = Date.parse(challenge.turn_expires_at || challenge.expires_at || '');
+            if (Number.isFinite(serverDeadline)) return serverDeadline;
+            if (!challenge.opponent_id) return null;
+            const anchor = Date.parse(
+                challenge.paired_at || challenge.score_submitted_at || opponentSubmittedAt || challenge.created_at || ''
+            );
+            return Number.isFinite(anchor) ? anchor + DUEL_RESPONSE_DEADLINE_MS : null;
+        }
+
+        async function reconcileExpiredDuels(challengeId = null, force = false) {
+            if (duelReconcileRpcUnavailable) return null;
+            const client = getSupabaseAuthClient();
+            if (!client || !activeUser?.id || activeUser.isGuest) return null;
+            const now = Date.now();
+            if (!challengeId && !force && now - lastGlobalDuelReconcileAt < 15000) return null;
+            if (!challengeId) lastGlobalDuelReconcileAt = now;
+            try {
+                const { data, error } = await client.rpc('reconcile_duel_status', {
+                    p_challenge_id: challengeId ? String(challengeId) : null
+                });
+                if (error) {
+                    if (/could not find the function|schema cache|does not exist|42883/i.test(String(error.message || ''))) {
+                        duelReconcileRpcUnavailable = true;
+                        return null;
+                    }
+                    throw error;
+                }
+                if (data && (Number(data.expired_non_pool) > 0 || Number(data.expired_pool) > 0)) {
+                    void refreshWalletFromServer().catch(() => {});
+                }
+                return data || null;
+            } catch (error) {
+                console.warn('Could not reconcile expired duels:', error);
+                return null;
+            }
+        }
+
         function updatePoolTurnCountdowns() {
-            const countdowns = document.querySelectorAll('[data-pool-turn-deadline]');
+            const countdowns = document.querySelectorAll('[data-pool-turn-deadline], [data-duel-deadline]');
             if (!countdowns.length) {
                 clearInterval(poolTurnCountdownInterval);
                 poolTurnCountdownInterval = null;
@@ -3546,7 +3587,8 @@
             }
             const now = Date.now();
             countdowns.forEach(countdown => {
-                const deadline = Number(countdown.dataset.poolTurnDeadline);
+                const isPoolClock = countdown.hasAttribute('data-pool-turn-deadline');
+                const deadline = Number(isPoolClock ? countdown.dataset.poolTurnDeadline : countdown.dataset.duelDeadline);
                 if (!Number.isFinite(deadline)) return;
                 const remainingSeconds = Math.max(0, Math.ceil((deadline - now) / 1000));
                 const minutes = String(Math.floor(remainingSeconds / 60)).padStart(2, '0');
@@ -3554,14 +3596,14 @@
                 const card = countdown.closest('[data-challenge-id]');
                 const challengeId = card?.getAttribute('data-challenge-id');
                 countdown.textContent = remainingSeconds === 0
-                    ? '00:00 · outcome pending'
+                    ? (isPoolClock ? '00:00 · settling…' : '00:00 · settling…')
                     : `${minutes}:${seconds} remaining`;
                 countdown.classList.toggle('text-rose-300', remainingSeconds <= 60);
                 countdown.classList.toggle('text-amber-300', remainingSeconds > 60 && remainingSeconds <= 300);
                 if (remainingSeconds === 0 && challengeId) {
                     const status = card?.querySelector('[data-challenge-status]');
                     if (status) {
-                        status.textContent = 'TURN EXPIRED';
+                        status.textContent = isPoolClock ? 'TURN EXPIRED' : 'EXPIRED · SETTLING';
                         status.classList.remove('text-emerald-300', 'text-cyan-300', 'animate-pulse', 'border-emerald-300/40', 'bg-emerald-400/15', 'text-emerald-200');
                         status.classList.add('text-rose-300', 'border-rose-400/40', 'bg-rose-500/15');
                     }
@@ -3569,11 +3611,13 @@
                     if (now - lastRefresh > 15000) {
                         poolTurnExpiryRefreshAt.set(challengeId, now);
                         setTimeout(() => {
-                            renderActiveChallenges();
-                            const allChallenges = document.getElementById('all-challenges-modal');
-                            if (allChallenges && !allChallenges.classList.contains('hidden')) {
-                                renderActiveChallenges('all-active-challenges', true);
-                            }
+                            void reconcileExpiredDuels(challengeId, true).finally(() => {
+                                renderActiveChallenges();
+                                const allChallenges = document.getElementById('all-challenges-modal');
+                                if (allChallenges && !allChallenges.classList.contains('hidden')) {
+                                    renderActiveChallenges('all-active-challenges', true);
+                                }
+                            });
                         }, 250);
                     }
                 } else if (challengeId && poolTurnExpiryRefreshAt.has(challengeId)) {
@@ -3976,9 +4020,22 @@
             const row = await fetchPoolMatchFresh(client, id);
             closeAllChallenges();
             if (!row) {
+                const reconciled = await reconcileExpiredDuels(id, true);
+                renderActiveChallenges();
+                const ch = reconciled?.challenge;
+                if (ch && isSettledDuelChallenge(ch)) {
+                    const outcome = getDuelChallengeOutcome(ch);
+                    const summary = getDuelFinancialSummary(ch, outcome);
+                    showPoolLobbyStatus(
+                        outcome === 'WON' ? 'WIN · Match Complete' : outcome === 'LOST' ? 'LOSS · Match Complete' : 'DRAW · Match Expired',
+                        summary || 'This 8-Ball match has finished. Your challenges list has been refreshed.',
+                        id
+                    );
+                    return { row: null, seat: -1, myTurn: false, finished: true };
+                }
                 showPoolLobbyStatus(
-                    'Pool match unavailable',
-                    'This match could not be found. Refresh My Games or check your connection.',
+                    'Match Expired or Settled',
+                    'This 8-Ball match is no longer active. Your challenges list has been refreshed.',
                     id
                 );
                 return null;
@@ -4011,14 +4068,27 @@
             const turnDeadline = getPoolTurnDeadlineMs(row);
             const turnExpired = turnDeadline != null && turnDeadline <= Date.now();
             if (turnExpired) {
+                const reconciled = await reconcileExpiredDuels(myChallengeId ? String(myChallengeId) : id, true);
+                const settledCh = reconciled?.challenge;
+                if (settledCh && isSettledDuelChallenge(settledCh)) {
+                    const outcome = getDuelChallengeOutcome(settledCh, { winner_id: reconciled.pool_winner_id });
+                    const summary = getDuelFinancialSummary(settledCh, outcome);
+                    showPoolLobbyStatus(
+                        outcome === 'WON' ? 'WIN · Won on Time' : outcome === 'LOST' ? 'LOSS · Lost on Time' : 'DRAW · Match Settled',
+                        summary || 'The 30-minute turn timer expired and this match has been settled.',
+                        myChallengeId ? String(myChallengeId) : id
+                    );
+                    renderActiveChallenges();
+                    return { row, seat, myTurn: false, finished: true, expired: true };
+                }
                 const opponentId = seat === 0 ? row.player_b_id : row.player_a_id;
                 const profile = await fetchOpponentProfile(opponentId).catch(() => ({ name: 'Opponent' }));
                 const oppLabel = profile.name === 'Opponent' ? 'your opponent' : profile.name;
                 showPoolLobbyStatus(
-                    myTurn ? 'Turn Expired · Result Pending' : 'Opponent Turn Expired · Result Pending',
+                    myTurn ? 'Turn Expired · Settling' : 'Opponent Turn Expired · Settling',
                     myTurn
-                        ? 'Your 30-minute turn timer reached 00:00. The server is finalizing the match outcome — refresh shortly to view the settled result.'
-                        : `${oppLabel}'s 30-minute turn timer reached 00:00. The server is finalizing the match outcome — refresh shortly to view the settled result.`,
+                        ? 'Your 30-minute turn timer reached 00:00. Settlement is processing — refresh shortly to view the final result.'
+                        : `${oppLabel}'s 30-minute turn timer reached 00:00. Settlement is processing — refresh shortly to view the final result.`,
                     myChallengeId ? String(myChallengeId) : id
                 );
                 renderActiveChallenges();
@@ -4499,7 +4569,7 @@
                 && !row.settled_at && typeof addInAppNotification === 'function') {
                 addInAppNotification(
                     'Your opponent has played',
-                    'Your opponent submitted a score. Play within 5 hours or you will forfeit the challenge.',
+                    'Your opponent submitted a score. Play within 30 minutes or you will forfeit the challenge.',
                     'warning',
                     `duel-opponent-played-${row.id}`,
                     `opponent_played:${row.id}`
@@ -4669,7 +4739,8 @@
         function isSettledDuelChallenge(challenge) {
             const status = String(challenge?.status || '').toLowerCase();
             return !!challenge?.settled_at
-                || ['matched', 'completed', 'settled', 'tied', 'forfeited', 'won_by_forfeit', 'lost_by_forfeit'].includes(status);
+                || challenge?.refund_amount != null
+                || ['matched', 'completed', 'settled', 'tied', 'expired', 'forfeited', 'won_by_forfeit', 'lost_by_forfeit'].includes(status);
         }
 
         function getDuelChallengeOutcome(challenge, poolMatch = null) {
@@ -4708,19 +4779,23 @@
             if (isActivePoolTurn && poolDeadline != null) {
                 const remaining = poolDeadline - now;
                 return remaining <= 0
-                    ? '00:00 · outcome pending'
+                    ? '00:00 · settling…'
                     : `${formatDuelRemainingTime(remaining)} ${isYourPoolTurn ? 'turn' : 'opponent'} remaining`;
             }
-            if (challenge?.settled_at || isSettledDuelChallenge(challenge)) return 'Match settled';
+            if (challenge?.settled_at || isSettledDuelChallenge(challenge)) {
+                return challenge?.refund_amount != null && !challenge?.winner_id
+                    ? 'Expired · refunded'
+                    : 'Match settled';
+            }
             if (challenge?.opponent_id) {
-                const responseStartedAt = Date.parse(challenge.score_submitted_at || opponentSubmittedAt || '');
-                if (Number.isFinite(responseStartedAt)) {
-                    const remaining = responseStartedAt + DUEL_RESPONSE_DEADLINE_MS - now;
+                const duelDeadline = getDuelMatchDeadlineMs(challenge, opponentSubmittedAt);
+                if (duelDeadline != null) {
+                    const remaining = duelDeadline - now;
                     return remaining <= 0
-                        ? 'Response deadline passed · result pending'
-                        : `${formatDuelRemainingTime(remaining)} response time remaining`;
+                        ? '00:00 · settling…'
+                        : `${formatDuelRemainingTime(remaining)} remaining`;
                 }
-                if (!challenge.score_submitted_at) return '02:00 match clock starts on entry';
+                return '30:00 remaining';
             }
             if (challenge?.score_submitted_at) return 'Waiting for an opponent';
             return 'No countdown running';
@@ -4757,8 +4832,13 @@
             }
             const visibleStatuses = [
                 'playing', 'queued', 'solo', 'matched', 'completed',
-                'settled', 'tied', 'forfeited', 'won_by_forfeit', 'lost_by_forfeit'
+                'settled', 'tied', 'expired', 'forfeited', 'won_by_forfeit', 'lost_by_forfeit'
             ];
+            void reconcileExpiredDuels().then(result => {
+                if (result && (Number(result.expired_non_pool) > 0 || Number(result.expired_pool) > 0)) {
+                    renderActiveChallenges(containerId, showAll);
+                }
+            });
             client.from('stake_challenges')
                 .select('*')
                 .eq('user_id', activeUser.id)
@@ -4935,7 +5015,9 @@
                             displayStatus = 'READY TO PLAY';
                             statusColor = 'text-emerald-300';
                             badgeClass = 'border-emerald-300/40 bg-emerald-400/15 text-emerald-200';
-                            summary = 'Your 2-minute run starts when you enter';
+                            summary = ch.opponent_id
+                                ? 'Play before the 30-minute deadline expires'
+                                : 'Open run · score submits automatically when finished';
                         } else {
                             displayStatus = 'SEARCHING';
                             statusColor = 'text-amber-300';
@@ -4943,12 +5025,11 @@
                             summary = 'Waiting for another player to accept';
                         }
 
-                        const responseStartedAt = ch.score_submitted_at || opponentSubmissionTimes.get(String(ch.id));
+                        const nonPoolDuelDeadline = !poolMatch && !outcome && !isSettledDuelChallenge(ch) && ch.opponent_id
+                            ? getDuelMatchDeadlineMs(ch, opponentSubmissionTimes.get(String(ch.id)))
+                            : null;
                         const deadlineMs = (priority === 0 || priority === 1)
-                            ? (poolTurnDeadline
-                                ?? (ch.opponent_id && responseStartedAt
-                                    ? Date.parse(responseStartedAt) + DUEL_RESPONSE_DEADLINE_MS
-                                    : null))
+                            ? (poolTurnDeadline ?? nonPoolDuelDeadline)
                             : null;
                         const timeLabel = getDuelChallengeTimeLabel(
                             ch, poolTurnDeadline, poolTurnIsActive, isYourPoolTurn, opponentSubmissionTimes.get(String(ch.id))
@@ -4968,6 +5049,7 @@
                             challenge: ch,
                             poolMatch,
                             poolTurnDeadline,
+                            nonPoolDuelDeadline,
                             isYourPoolTurn,
                             turnExpired,
                             outcome,
@@ -5026,9 +5108,10 @@
                         const stake = `₦${Number(ch.stake).toLocaleString()} stake`;
                         const isReady = entry.priority === 0;
                         const showLivePoolClock = entry.isYourPoolTurn && !entry.turnExpired && entry.poolTurnDeadline != null;
+                        const showLiveDuelClock = !showLivePoolClock && entry.nonPoolDuelDeadline != null;
                         return `<button type="button" data-challenge-id="${escapeFeedAttribute(ch.id)}" data-pool-row="${entry.isPoolRow ? '1' : '0'}" data-challenge-action="${entry.action}" class="w-full text-left flex items-center justify-between gap-3 rounded-xl border ${isReady ? 'border-emerald-300/40 bg-emerald-400/10' : entry.outcome === 'WON' ? 'border-emerald-400/20 bg-emerald-500/5' : entry.outcome === 'LOST' ? 'border-rose-400/20 bg-rose-500/5' : 'border-white/10 bg-cardBg'} px-4 py-3 cursor-pointer hover:bg-white/5 transition touch-manipulation" style="touch-action:manipulation;-webkit-tap-highlight-color:transparent">
                             <div class="min-w-0"><p data-challenge-game class="truncate text-xs font-bold">${escapeFeedAttribute(entry.gameTitle)}</p><p class="mt-0.5 truncate text-[10px] text-slate-400"><span data-challenge-stake>${stake}</span> · <span data-challenge-opponent>${escapeFeedAttribute(entry.opponentName)}</span></p>${summary ? `<p data-challenge-summary class="mt-1 truncate text-[10px] font-semibold ${entry.outcome === 'WON' ? 'text-emerald-300' : entry.outcome === 'LOST' ? 'text-rose-300' : entry.outcome === 'DRAW' ? 'text-slate-300' : 'text-slate-400'}">${escapeFeedAttribute(summary)}</p>` : ''}</div>
-                            <span class="shrink-0 flex flex-col items-end gap-1 text-right"><span data-challenge-status class="inline-flex max-w-44 items-center rounded-full border px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${badgeClass} ${statusColor}">${escapeFeedAttribute(displayStatus)}</span><span data-challenge-time class="block text-[10px] font-semibold tabular-nums text-slate-400">${escapeFeedAttribute(timeLabel)}</span>${showLivePoolClock ? `<span class="block text-[10px] font-semibold tabular-nums text-emerald-200" data-pool-turn-deadline="${entry.poolTurnDeadline}">${formatDuelRemainingTime(entry.poolTurnDeadline - Date.now())} remaining</span>` : ''}</span>
+                            <span class="shrink-0 flex flex-col items-end gap-1 text-right"><span data-challenge-status class="inline-flex max-w-44 items-center rounded-full border px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${badgeClass} ${statusColor}">${escapeFeedAttribute(displayStatus)}</span><span data-challenge-time class="block text-[10px] font-semibold tabular-nums text-slate-400" ${showLiveDuelClock ? `data-duel-deadline="${entry.nonPoolDuelDeadline}"` : ''}>${escapeFeedAttribute(timeLabel)}</span>${showLivePoolClock ? `<span class="block text-[10px] font-semibold tabular-nums text-emerald-200" data-pool-turn-deadline="${entry.poolTurnDeadline}">${formatDuelRemainingTime(entry.poolTurnDeadline - Date.now())} remaining</span>` : ''}</span>
                         </button>`;
                     }).join('');
                     updatePoolTurnCountdowns();
@@ -5132,15 +5215,36 @@
                 return;
             }
             try {
-                const { data, error } = await client
-                    .from('stake_challenges')
-                    .select('*')
-                    .eq('id', String(challengeId))
-                    .eq('user_id', activeUser.id)
-                    .maybeSingle()
-                    .setHeader('Cache-Control', 'no-cache');
-                if (error) throw error;
-                if (!data) throw new Error('This challenge is no longer available.');
+                const reconciled = await reconcileExpiredDuels(String(challengeId), true);
+                let data = reconciled?.found === true ? reconciled.challenge : null;
+                if (!data) {
+                    const response = await client
+                        .from('stake_challenges')
+                        .select('*')
+                        .eq('id', String(challengeId))
+                        .eq('user_id', activeUser.id)
+                        .maybeSingle()
+                        .setHeader('Cache-Control', 'no-cache');
+                    if (response.error) throw response.error;
+                    data = response.data || null;
+                }
+                if (!data || String(data.status || '').toLowerCase() === 'cancelled') {
+                    renderActiveChallenges();
+                    const allChallenges = document.getElementById('all-challenges-modal');
+                    if (allChallenges && !allChallenges.classList.contains('hidden')) {
+                        renderActiveChallenges('all-active-challenges', true);
+                    }
+                    showActiveChallengeError(
+                        data
+                            ? 'This challenge was cancelled or expired. The list has been refreshed.'
+                            : 'This challenge has expired, settled, or was removed. The list has been refreshed.'
+                    );
+                    return;
+                }
+                // Refresh list immediately if reconciliation just settled it.
+                if (Number(reconciled?.expired_non_pool) > 0 || Number(reconciled?.expired_pool) > 0) {
+                    renderActiveChallenges();
+                }
                 // The row started this: whatever it opens must not be buried
                 // under the list it came from.
                 closeAllChallenges();
@@ -5153,7 +5257,8 @@
                 await showMatchResultFromStr(btoa(encodeURIComponent(JSON.stringify(data))));
             } catch (error) {
                 console.error('Could not open the challenge:', error);
-                showActiveChallengeError(error?.message || 'Could not open this challenge.');
+                renderActiveChallenges();
+                showActiveChallengeError(error?.message || 'Could not refresh this challenge. Please try again.');
             }
         }
 
@@ -5253,8 +5358,10 @@
                     const opponentRow = await getSettledOpponentChallenge(ch).catch(() => null);
                     oppScore = ch.opponent_score ?? opponentRow?.score;
                     if (oppScore == null) {
-                        const isForfeit = String(ch.status || '').toLowerCase().includes('forfeit');
-                        if (isForfeit) {
+                        const isForfeitOrExpired = String(ch.status || '').toLowerCase().includes('forfeit')
+                            || String(ch.status || '').toLowerCase() === 'expired'
+                            || ch.refund_amount != null;
+                        if (isForfeitOrExpired) {
                             oppScore = 0;
                         } else {
                             throw new Error('The opponent’s final score is not available yet. Reopen this challenge in a moment.');
@@ -6175,20 +6282,30 @@
             lastReportedScore = 0;
             activeGameScore = 0;
             bankedGameScore = 0;
-            // 8-Ball Pool runs on the strict one-minute clock, started by the
-            // game itself on the first shot; every other game keeps 2 minutes.
-            const runDurationMs = gameId === '8ball' ? POOL_RUN_DURATION_MS : MATCH_DURATION_MS;
-            const formatRunDuration = () => gameId === '8ball' ? '01:00' : '02:00';
+            // 8-Ball Pool keeps its independent flow. Non-pool 1v1 stake duels
+            // run on the server-persisted 30-minute deadline (falling back to 30m
+            // when an open duel hasn't been paired yet); practice/free keep 2m.
+            const nowMs = Date.now();
+            const serverDuelEndMs = (mode === 'stake' && gameId !== '8ball')
+                ? getDuelMatchDeadlineMs(activeStakeChallenge)
+                : null;
+            const defaultRunMs = gameId === '8ball'
+                ? POOL_RUN_DURATION_MS
+                : (mode === 'stake' ? DUEL_RESPONSE_DEADLINE_MS : MATCH_DURATION_MS);
+            const resolvedEndMs = (serverDuelEndMs != null)
+                ? serverDuelEndMs
+                : nowMs + defaultRunMs;
+            const runDurationMs = Math.max(0, resolvedEndMs - nowMs);
             const holdForOpponent = (mode === 'stake' && !!matchId && isLiveDuelGame(gameId))
                 || (gameId === '8ball' && (mode === 'stake' || mode === 'practice'));
-            const nowMs = Date.now();
+            const formatRunDuration = () => formatDuelRemainingTime(runDurationMs);
             activeTimedMatch = {
                 mode,
                 matchId,
                 gameId,
-                endTime: holdForOpponent ? null : nowMs + runDurationMs,
+                endTime: holdForOpponent ? null : resolvedEndMs,
                 deadline: holdForOpponent ? null : performance.now() + runDurationMs,
-                durationMs: runDurationMs,
+                durationMs: defaultRunMs,
                 held: holdForOpponent,
                 frameReady: gameId === '8ball',
                 autoSubmitted: false,
@@ -6197,7 +6314,9 @@
                 restarts: 0,
                 pairMatchId: null
             };
-            document.getElementById('scoreboard-mode').innerText = gameId === '8ball' ? '1-Minute Run' : '2-Minute Match';
+            document.getElementById('scoreboard-mode').innerText = gameId === '8ball'
+                ? '1-Minute Run'
+                : (mode === 'stake' ? '30-Min 1v1 Duel' : '2-Minute Match');
             document.getElementById('scoreboard-player').innerText = activeUser.name;
             updateScoreboard(activeGameScore);
             document.getElementById('match-timer').innerText = formatRunDuration();
@@ -6355,7 +6474,7 @@
             if (activeTimedMatch.gameId !== '8ball' && !activeTimedMatch.lost) {
                 const modeEl = document.getElementById('scoreboard-mode');
                 if (modeEl) {
-                    modeEl.innerText = activeTimedMatch.mode === 'stake' ? '1v1 Stake Duel' : '2-Minute Match';
+                    modeEl.innerText = activeTimedMatch.mode === 'stake' ? '30-Min 1v1 Duel' : '2-Minute Match';
                 }
             }
 
@@ -6441,7 +6560,7 @@
                     if (subEl) subEl.textContent = 'Submission took too long. Your saved score is safe — retry submission or exit to lobby.';
                     if (retryBtn) retryBtn.classList.remove('hidden');
                     if (homeBtn) homeBtn.classList.remove('hidden');
-                }, 10000);
+                }, 10500);
             }
             try {
                 gameFrame.contentWindow.__oddzoneEnd?.();
@@ -6470,7 +6589,7 @@
 
         async function submitDuelScoreWithRetry(client, challengeId, score, onAttempt = null, idempotencyKey = null) {
             const maxAttempts = 3;
-            const totalBudgetMs = 9000;
+            const totalBudgetMs = 10000;
             const startedAt = Date.now();
             let lastError = null;
             for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -6985,13 +7104,8 @@
         function handleArenaCloseClick() {
             const challenge = activeStakeChallenge;
             const isPoolMatch = activeTimedMatch?.gameId === '8ball' || challenge?.gameId === '8ball';
-            const finalizing = Boolean(
-                challenge?.finalizationInFlight
-                || (activeTimedMatch?.mode === 'stake'
-                    && (activeTimedMatch.ending || activeTimedMatch.completed))
-            );
-            if (activeTimedMatch?.mode === 'stake' || challenge?.finalizationInFlight) {
-                if (isPoolMatch) {
+            if (isPoolMatch) {
+                if (activeTimedMatch?.mode === 'stake' || challenge?.finalizationInFlight) {
                     if (!isGamePaused) toggleInGamePause();
                     const scoreEl = document.getElementById('stake-exit-score');
                     if (scoreEl) scoreEl.textContent = Number(readActiveGameScore()).toLocaleString();
@@ -7004,42 +7118,17 @@
                     document.getElementById('stake-exit-confirm-modal')?.classList.remove('hidden');
                     return;
                 }
-                const exitConfirm = document.getElementById('stake-exit-confirm-modal');
-                const resultVisible = !document.getElementById('run-result-overlay')?.classList.contains('hidden');
-                // Clicking X during finalizing, pause, game-over, or when the exit sheet
-                // is already visible closes immediately and keeps submission running in background.
-                if (finalizing || isGamePaused || resultVisible || (exitConfirm && !exitConfirm.classList.contains('hidden'))) {
-                    forceExitToLobby();
-                    return;
-                }
-                if (activeTimedMatch && !isGamePaused) toggleInGamePause();
-                const scoreEl = document.getElementById('stake-exit-score');
-                const curScore = readActiveGameScore();
-                if (scoreEl) scoreEl.textContent = Number(curScore).toLocaleString();
-                const title = document.getElementById('stake-exit-confirm-title');
-                const copy = document.getElementById('stake-exit-confirm-copy');
-                const submitButton = document.getElementById('stake-exit-submit-btn');
-                const keepButton = document.getElementById('stake-exit-keep-btn');
-                const lobbyButton = document.getElementById('stake-exit-lobby-btn');
-                const lobbyLabel = document.getElementById('stake-exit-lobby-label');
-                if (title) title.textContent = 'Submit Your Score?';
-                if (copy) copy.textContent = 'Finish this run and submit your current score, or exit directly to the lobby.';
-                if (submitButton) submitButton.classList.remove('hidden');
-                if (keepButton) keepButton.classList.remove('hidden');
-                if (lobbyButton) lobbyButton.classList.remove('hidden');
-                if (lobbyLabel) lobbyLabel.textContent = 'Exit to Lobby & Submit Score';
-                exitConfirm?.classList.remove('hidden');
-            } else {
-                // A free or practice run that is still going has a score worth
-                // keeping: close via the banked result, not by silently
-                // throwing the run away.
-                if (activeTimedMatch && !activeTimedMatch.completed && !activeTimedMatch.ending
-                    && (activeTimedMatch.mode === 'free' || activeTimedMatch.mode === 'practice')) {
-                    endTimedMatch();
-                    return;
-                }
                 closeGameArena();
+                return;
             }
+            // Non-pool games: X ALWAYS closes immediately during gameplay, pause,
+            // game-over, or "Finalizing score...". Any in-flight submission keeps
+            // running safely in the background with its idempotency key.
+            if (activeTimedMatch?.mode === 'stake' || challenge?.finalizationInFlight) {
+                forceExitToLobby();
+                return;
+            }
+            closeGameArena();
         }
 
         // The X inside a game ends the run; the player must always be able to
@@ -9395,14 +9484,14 @@
                     if (post.challengeStatus === 'lost_by_forfeit') {
                         attachmentHtml = `
                             <div class="mt-2.5 rounded-2xl border border-rose-400/30 bg-rose-500/10 p-3 text-xs font-bold text-rose-200">
-                                <i class="fa-solid fa-circle-xmark mr-1.5"></i>You lost — no score was submitted within 5 hours. Your score was recorded as 0.
+                                <i class="fa-solid fa-circle-xmark mr-1.5"></i>You lost — no score was submitted within 30 minutes. Your score was recorded as 0.
                                 <p class="mt-1 text-[10px] font-medium text-rose-200/70">This challenge post is now private and visible only to you.</p>
                             </div>
                         `;
                     } else if (post.challengeStatus === 'won_by_forfeit') {
                         attachmentHtml = `
                             <div class="mt-2.5 rounded-2xl border border-emerald-400/30 bg-emerald-500/10 p-3 text-xs font-bold text-emerald-200">
-                                <i class="fa-solid fa-trophy mr-1.5"></i>You won — your opponent did not submit a score within 5 hours.
+                                <i class="fa-solid fa-trophy mr-1.5"></i>You won — your opponent did not submit a score within 30 minutes.
                                 <p class="mt-1 text-[10px] font-medium text-emerald-200/70">This completed challenge post is now private.</p>
                             </div>
                         `;
